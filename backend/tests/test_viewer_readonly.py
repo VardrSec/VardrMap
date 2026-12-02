@@ -126,3 +126,24 @@ def test_regular_member_can_write(client, auth_headers, other_headers):
     res = _post(client, other_headers, f"/programs/{pid}/manual-tests", {"title": "member can write"})
     assert res.status_code == 200
     client.delete(f"/programs/{pid}", headers=auth_headers)
+
+
+def test_member_can_propose_scope_and_queue_an_ordinary_job(
+    client, program_id, auth_headers, other_headers
+):
+    base = f"/programs/{program_id}"
+    membership = client.post(
+        f"{base}/members", json={"github_id": "gh_user2", "role": "member"}, headers=auth_headers
+    )
+    assert membership.status_code == 201
+    scope = _post(
+        client, other_headers, f"{base}/scope/in", {"value": "gateway.fixture.invalid", "kind": "domain"}
+    )
+    assert scope.status_code == 200
+    queued = _post(
+        client, other_headers, f"{base}/jobs", {"tool_type": "httpx", "target_source": "scope"}
+    )
+    assert queued.status_code == 200
+    assert queued.json()["status"] == "pending"
+    pending = client.get("/jobs/pending", headers=auth_headers)
+    assert queued.json()["id"] in {job["id"] for job in pending.json()["jobs"]}
