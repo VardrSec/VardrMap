@@ -407,13 +407,13 @@ _PATCH_TRANSITIONS: dict[str, frozenset[str]] = {
 }
 
 
-def serialize_job(j: ScanJob) -> dict:
+def serialize_job(j: ScanJob, *, omit_config: bool = False) -> dict:
     return {
         "id": j.id,
         "program_id": j.program_id,
         "tool_type": j.tool_type,
         "target_source": j.target_source,
-        "config": j.config or {},
+        "config": {} if omit_config else (j.config or {}),
         **({"authorization_contract_required": True} if j.authorization_contract_required or j.managed_approval_id else {}),
         "status": j.status,
         "assessment": j.assessment,
@@ -669,7 +669,8 @@ def list_jobs(
     total = query.count()
     # Omitting limit preserves the existing job board's complete list.
     jobs = query.order_by(ScanJob.created_at.desc(), ScanJob.id).offset(offset).limit(limit).all()
-    return {"jobs": [serialize_job(j) for j in jobs], "total": total, "limit": limit, "offset": offset}
+    serialized = [serialize_job(j, omit_config=current_user.get("scope") == "runner") for j in jobs]
+    return {"jobs": serialized, "total": total, "limit": limit, "offset": offset}
 
 
 @router.get("/jobs/pending")
@@ -840,11 +841,11 @@ def update_job(
             if execution.state == "active":
                 execution.state = "cancel_requested"
                 db.commit()
-            return {**serialize_job(job), "warnings": [], "execution_state": execution.state}
+            return {**serialize_job(job, omit_config=current_user.get("scope") == "runner"), "warnings": [], "execution_state": execution.state}
         raise HTTPException(409, "controlled execution requires owned finalization")
 
     if body.status == job.status and body.status != "running":
-        return {**serialize_job(job), "warnings": []}
+        return {**serialize_job(job, omit_config=current_user.get("scope") == "runner"), "warnings": []}
     if body.status not in _PATCH_TRANSITIONS[job.status]:
         hint = "; claim it with POST /jobs/{id}/claim" if body.status == "running" else ""
         raise HTTPException(
@@ -874,7 +875,7 @@ def update_job(
             )
             background_tasks.add_task(send_webhook, user.webhook_url, message)
 
-    return {**serialize_job(job), "warnings": []}
+    return {**serialize_job(job, omit_config=current_user.get("scope") == "runner"), "warnings": []}
 
 
 @router.post("/jobs/{job_id}/claim")

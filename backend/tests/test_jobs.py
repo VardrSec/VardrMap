@@ -137,6 +137,61 @@ class TestListJobs:
         assert res.status_code == 200
         assert len(res.json()["jobs"]) >= 2
 
+    def test_runner_list_omits_stored_request_headers(self, client, program_id, auth_headers):
+        secret = "Bearer historical-scan-secret"
+        created = _create_job(
+            client, program_id, auth_headers,
+            config={"rate": 10, "headers": {"Authorization": secret}},
+        )
+        assert created.status_code == 200, created.text
+        job_id = created.json()["id"]
+        assert client.patch(
+            f"/jobs/{job_id}", json={"status": "done"}, headers=auth_headers
+        ).status_code == 200
+        pending = _create_job(
+            client, program_id, auth_headers,
+            config={"headers": {"Authorization": secret}},
+        )
+        assert pending.status_code == 200, pending.text
+        pending_id = pending.json()["id"]
+
+        key = client.post(
+            "/auth/apikeys", json={"label": "historical-list", "scope": "runner"},
+            headers=auth_headers,
+        ).json()
+        runner_headers = {"Authorization": f"Bearer {key['token']}"}
+        try:
+            response = client.get(f"/programs/{program_id}/jobs", headers=runner_headers)
+            assert response.status_code == 200
+            job = next(item for item in response.json()["jobs"] if item["id"] == job_id)
+            assert job["config"] == {}
+            assert secret not in response.text
+
+            repeated = client.patch(
+                f"/jobs/{job_id}", json={"status": "done"}, headers=runner_headers
+            )
+            assert repeated.status_code == 200
+            assert repeated.json()["config"] == {}
+            assert secret not in repeated.text
+
+            handoff = client.get("/jobs/pending", headers=runner_headers)
+            offered = next(item for item in handoff.json()["jobs"] if item["id"] == pending_id)
+            assert offered["config"]["headers"]["Authorization"] == secret
+            claimed = client.post(f"/jobs/{pending_id}/claim", headers=runner_headers)
+            assert claimed.status_code == 200, claimed.text
+            assert claimed.json()["config"]["headers"]["Authorization"] == secret
+
+            owner = client.get(f"/programs/{program_id}/jobs", headers=auth_headers)
+            full_job = next(item for item in owner.json()["jobs"] if item["id"] == job_id)
+            assert full_job["config"]["headers"]["Authorization"] == secret
+            full_repeated = client.patch(
+                f"/jobs/{job_id}", json={"status": "done"}, headers=auth_headers
+            )
+            assert full_repeated.json()["config"]["headers"]["Authorization"] == secret
+        finally:
+            assert client.delete(f"/auth/apikeys/{key['id']}", headers=auth_headers).status_code == 200
+        assert client.get(f"/programs/{program_id}/jobs", headers=runner_headers).status_code == 401
+
     def test_list_unauthorized(self, client, program_id):
         res = client.get(f"/programs/{program_id}/jobs")
         assert res.status_code == 401
