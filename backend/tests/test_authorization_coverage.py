@@ -80,7 +80,9 @@ def queue(client, headers, pid, case_id):
 
 def execute(client, headers, pid, case_id, case_spec, executions, findings=(), *, assessments=()):
     job = queue(client, headers, pid, case_id)
-    assert client.post(f"/jobs/{job}/claim", headers=headers).status_code == 200
+    claim = client.post(f"/jobs/{job}/claim", headers=headers)
+    assert claim.status_code == 200, claim.text
+    upload_headers = {**headers, "X-Job-Upload-Token": claim.json()["upload_token"]}
     body = {
         "case_hash": case_hash(case_spec),
         "test_case_id": case_spec["id"],
@@ -88,7 +90,7 @@ def execute(client, headers, pid, case_id, case_spec, executions, findings=(), *
         "findings": list(findings),
         "assessments": list(assessments),
     }
-    assert client.post(f"/jobs/{job}/upload", headers=headers, json=body).status_code == 200
+    assert client.post(f"/jobs/{job}/upload", headers=upload_headers, json=body).status_code == 200
     assert client.patch(f"/jobs/{job}", headers=headers, json={"status": "done"}).status_code == 200
     return job
 
@@ -598,9 +600,14 @@ def test_a_deleted_case_leaves_its_history_and_findings_visible(client, auth_hea
 def test_a_run_whose_case_snapshot_was_not_verified_never_counts_as_current(client, auth_headers, program_id):
     original, case_id = prepared(client, auth_headers, program_id)
     job = queue(client, auth_headers, program_id, case_id)
-    assert client.post(f"/jobs/{job}/claim", headers=auth_headers).status_code == 200
+    claim = client.post(f"/jobs/{job}/claim", headers=auth_headers)
+    assert claim.status_code == 200
     legacy = {"test_case_id": original["id"], "executions": clean_pair(), "findings": []}  # no case_hash
-    assert client.post(f"/jobs/{job}/upload", headers=auth_headers, json=legacy).status_code == 200
+    assert client.post(
+        f"/jobs/{job}/upload",
+        headers={**auth_headers, "X-Job-Upload-Token": claim.json()["upload_token"]},
+        json=legacy,
+    ).status_code == 200
     client.patch(f"/jobs/{job}", headers=auth_headers, json={"status": "done"})
     op = operation(coverage(client, auth_headers, program_id), "GET", "/orders/{id}")
     assert op["state"] == "stale"

@@ -1053,7 +1053,12 @@ Upload tool output for parsing and storage. Accepts `multipart/form-data`.
 |---|---|---|
 | `tool_type` | string | `ffuf`, `httpx`, `nuclei`, `katana`, `gau`, or `dalfox` |
 | `file` | file | `.json` or `.jsonl` output file |
-| `job_id` | string (optional) | Scan job that produced this output. **Must be a job of this engagement, otherwise `404` and nothing is imported** (a made-up id, or another engagement's job, is refused). Stamped onto new rows, and every row the job observed - including ones that already existed - is linked to it. VardrRunner passes the id of the job it is executing. |
+| `job_id` | string (optional) | Scan job claimed by the uploading Runner. A job-linked upload requires a running job in this engagement, a matching tool, and the claim's `X-Job-Upload-Token` header. Unknown or foreign job IDs return `404`; a queued, finished, or managed job returns `409`; a missing or invalid token returns `403`. VardrRunner passes the id and token of its active claim. Manual imports without `job_id` need no token. |
+
+`subfinder` and `dnsx` jobs upload their recon output as `tool_type=httpx`;
+other import tools match their queued tool type exactly. The claim token binds the
+result to a claim holder. It does not independently attest scanner execution or
+the truth of the uploaded data.
 
 **File constraints**
 - Extension: `.json` or `.jsonl`
@@ -1263,7 +1268,12 @@ That keeps `scan_jobs.config` flat for validation while giving the runner the ob
 ### `POST /jobs/{job_id}/claim`
 Atomically claim a pending job. If `depends_on` is set, the parent must exist in the same engagement and have status `done`. A dependency refusal leaves the child pending with no start time, budget charge, or execution credentials. Only the winning claim sets the status to `running` and stamps `started_at`.
 
-**Response:** updated job object with `status: "running"`.
+**Response:** updated job object with `status: "running"` and a fresh claim-scoped
+`upload_token`. Map stores only its hash and sends `Cache-Control: no-store`.
+The Runner sends the token as `X-Job-Upload-Token` on each job-linked result upload
+and required status transition. It remains valid for chunks and retries while
+the claim is running. Releasing and reclaiming issues a new token;
+the old token is invalid. The token is never returned by list or status routes.
 
 **Errors**
 - `401` — not authenticated
@@ -1286,6 +1296,12 @@ Release, complete, fail or cancel a legacy job. A job enters `running` only thro
 | `done`, `failed` | — | finished |
 
 Repeating a job's current status (other than `running`) is a no-op that returns the job unchanged, so a retried completion is safe.
+Running-to-`pending` release requires `X-Job-Upload-Token` for every caller.
+Runner-scoped keys also need it for running-to-`done` or `failed`; full-scope
+operators may still cancel a running legacy job without it. Runner-scoped keys
+must claim before marking a pending job `done`, while preclaim `failed` remains
+available for malformed or unsupported jobs. Successful transitions out of
+`running` revoke the token.
 
 **Request body**
 ```json
@@ -1302,7 +1318,7 @@ Repeating a job's current status (other than `running`) is a no-op that returns 
 
 **Errors**
 - `400` — invalid status value
-- `403` — the caller can only view the engagement
+- `403` — the caller can only view the engagement, or the required claim token is missing or invalid
 - `404` — job not found or belongs to another user
 - `409` — the transition is not allowed from the job's current status
 
@@ -1419,6 +1435,9 @@ VardrRunner posts a lifecycle event for a job it owns.
 ### `POST /jobs/{job_id}/upload`
 
 Receive a VardrGate result for a `vardrgate_api_test` job. Posted by VardrRunner after the tool runs; accepts one `engine.Result`.
+The job must be running and non-managed, and the request must include the
+claim's `X-Job-Upload-Token` header. Missing or invalid tokens return `403`;
+queued, finished, or managed jobs return `409`.
 
 **Request body**
 ```json
@@ -1532,7 +1551,7 @@ List services for a engagement, ordered by host then port. Optional `job_id` ret
 ```
 
 ### `POST /engagements/{program_id}/services`
-Bulk-upsert services. VardrRunner posts port-discovery results (naabu; nmap only when opted in) here after a scan job completes. Upserts on `(host, port, protocol)` — updates metadata if the combination already exists. Optional body field `job_id` links every service in the request (new or updated) to the job that observed it; it must be a job of this engagement or the request fails with `404`.
+Bulk-upsert services. VardrRunner posts port-discovery results (naabu; nmap only when opted in) here while its scan job is running. Upserts on `(host, port, protocol)` — updates metadata if the combination already exists. Optional body field `job_id` links every service in the request (new or updated) to the job that observed it. Job-linked requests require the running `nmap` or `naabu` claim's `X-Job-Upload-Token` header; unknown or foreign IDs return `404`, queued/finished/managed or mismatched jobs return `409`, and missing/invalid tokens return `403`. Manual service writes without `job_id` need no token.
 
 On an existing service, each nonempty `service_name`, `product`, or `version` replaces its stored value independently. Omitting one of these fields or sending `null` or `""` preserves its stored value. Re-observations still refresh `source` and `last_scanned_at`.
 

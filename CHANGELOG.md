@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bind job-linked imports, services, Gate results, and Runner status transitions to a fresh claim-scoped token; manual uploads without a job remain available.
+
 - Omit stored job config from lists and status responses read with Runner-scoped API keys.
 
 - Reject the signing secrets from the example environment files at startup. Native installations need a generated backend JWT secret shared by both services and a separate frontend session secret.

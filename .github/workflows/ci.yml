@@ -68,6 +68,7 @@ jobs:
       # Disposable CI service only; application connections require TLS by default.
       NM2_RUNNER_SOURCE: ${{ github.workspace }}/.integration/runner
       NM2_TLS_LOOPBACK: "1"
+      NM2_MODEL_EGRESS_GUARD: "1"
       TEST_DATABASE_URL: postgresql://postgres:ci-fixture-password@127.0.0.1:5432/vardrmap_test_ci?sslmode=disable
       INTEGRATION_DATABASE_URL: postgresql://postgres:ci-fixture-password@127.0.0.1:5432/vardrmap_test_integration?sslmode=disable
     steps:
@@ -77,12 +78,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: VardrSec/VardrRunner
-          ref: ac129530dfd4965a42de04c0ebf0f46c64979734
+          ref: 9bb4594bab55014214f9a19b22663098dc4cccad
           path: .integration/runner
       - uses: actions/checkout@v7
         with:
           repository: VardrSec/VardrGate
-          ref: 54536ea1d900d0e35adf93b4e026962c4d45d34a
+          ref: d74bf9fc55c632d0e761bcea42e4fa263f52068c
           path: .integration/gate
       - uses: actions/setup-python@v7
         with:

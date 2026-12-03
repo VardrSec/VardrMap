@@ -243,10 +243,10 @@ with engine.connect() as conn:
     with engine.connect() as conn:
         retained_head = conn.scalar(text("SELECT version_num FROM alembic_version"))
     downgrade = migrate(url, "downgrade", "0030agentproposals", success=False)
-    # Require the retained head's explicit preservation/recovery refusal, not
-    # an unrelated migration failure. The schema/data checks still follow.
+    # Require the explicit preservation/recovery refusal at the persistent
+    # runtime boundary, not an unrelated migration failure.
     refusal = downgrade.stderr.lower()
-    if retained_head == "0041persistentruntime":
+    if retained_head in {"0041persistentruntime", "0042jobuploadclaim"}:
         assert "retain persistent identity, predecessor history, terminal/release and retirement proofs" in refusal
         assert "code-only rollback over v3 state is unsupported" in refusal
         assert "reconcile ownership before restoring an independently verified backup" in refusal

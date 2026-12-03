@@ -44,7 +44,7 @@ def _document(*findings):
     ).encode()
 
 
-def _upload(client, headers, program_id, payload: bytes, job_id: str | None = None):
+def _upload(client, headers, program_id, payload: bytes, job_id: str | None = None, upload_token: str | None = None):
     data = {"tool_type": "dalfox"}
     if job_id:
         data["job_id"] = job_id
@@ -52,7 +52,7 @@ def _upload(client, headers, program_id, payload: bytes, job_id: str | None = No
         f"/programs/{program_id}/imports",
         data=data,
         files={"file": ("dalfox.json", io.BytesIO(payload), "application/json")},
-        headers=headers,
+        headers={**headers, **({"X-Job-Upload-Token": upload_token} if upload_token else {})},
     )
 
 
@@ -231,7 +231,8 @@ def _scans_for_job(client, headers, program_id, job_id):
 
 def test_import_links_candidates_to_the_producing_job(client, program_id, auth_headers):
     job_id = _create_job(client, program_id, auth_headers, config={}).json()["id"]
-    res = _upload(client, auth_headers, program_id, _document(_finding()), job_id=job_id)
+    token = client.post(f"/jobs/{job_id}/claim", headers=auth_headers).json()["upload_token"]
+    res = _upload(client, auth_headers, program_id, _document(_finding()), job_id=job_id, upload_token=token)
     assert res.status_code == 200
     (row,) = _scans(client, auth_headers, program_id)
     assert row["job_id"] == job_id
@@ -247,8 +248,10 @@ def test_a_later_job_that_sees_a_known_candidate_still_records_it(client, progra
     """
     first_job = _create_job(client, program_id, auth_headers, config={}).json()["id"]
     second_job = _create_job(client, program_id, auth_headers, config={}).json()["id"]
-    _upload(client, auth_headers, program_id, _document(_finding()), job_id=first_job)
-    res = _upload(client, auth_headers, program_id, _document(_finding()), job_id=second_job)
+    first_token = client.post(f"/jobs/{first_job}/claim", headers=auth_headers).json()["upload_token"]
+    second_token = client.post(f"/jobs/{second_job}/claim", headers=auth_headers).json()["upload_token"]
+    _upload(client, auth_headers, program_id, _document(_finding()), job_id=first_job, upload_token=first_token)
+    res = _upload(client, auth_headers, program_id, _document(_finding()), job_id=second_job, upload_token=second_token)
     assert res.json()["imported_count"] == 0  # stored nothing new
     (row,) = _scans(client, auth_headers, program_id)
     # The row keeps its origin, and the second job's observation is still visible.

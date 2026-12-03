@@ -5,8 +5,13 @@ its dependencies installed, Git and Go (matching VardrGate's `go.mod`). From the
 VardrMap checkout on Windows:
 
 ```powershell
+$env:NM2_MODEL_EGRESS_GUARD = "1"
 backend/venv/Scripts/python.exe scripts/integration/run.py --runner ../VardrRunner --gate ../VardrGate --runner-python ../VardrRunner/venv/Scripts/python.exe
 ```
+
+For current Runner versions, this flag models queue admission only inside the
+HTTP loopback fixture. It does not install or test Runner's Linux packet firewall.
+Clear it when running the historical compatibility matrix below.
 
 Use `--go /path/to/go` for a compiler outside PATH and `--output /scratch/path`
 to select the parent artifact directory. The harness snapshots tracked and

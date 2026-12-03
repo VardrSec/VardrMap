@@ -58,6 +58,12 @@ Do not assume instantaneous remote stop during disconnection, or qualified
 execution across host suspend/resume. Preserve uncertain results and reconcile
 the original run; never replay unknown execution to clear a status.
 
+When upgrading to claim-bound job result uploads, deploy a Runner version that
+passes `upload_token` first. Drain or cancel all in-flight legacy jobs before
+deploying Map and applying migration `0042jobuploadclaim`: existing running
+jobs have no claim token and cannot upload or finish after enforcement. Do not
+resume an uncertain run by claiming it again; reconcile it with the operator.
+
 ## Security boundaries
 
 Configured local sessions, browser JWTs and personal API keys share ownership and

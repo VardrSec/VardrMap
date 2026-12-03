@@ -18,6 +18,7 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Header,
     HTTPException,
     UploadFile,
 )
@@ -272,10 +273,11 @@ async def import_results(
     job_id: str | None = Form(default=None),
     current_user: dict[str, str] = Depends(get_current_user),
     db: Session = Depends(get_db),
+    upload_token: str | None = Header(default=None, alias="X-Job-Upload-Token"),
 ):
     engagement = get_engagement_or_404(program_id, current_user, db)
     require_member_write(engagement, current_user, db)
-    provenance.require_job(db, program_id, job_id)
+    provenance.require_job(db, program_id, job_id, upload_token=upload_token, tool_type=tool_type)
 
     ext = Path(file.filename or "").suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:

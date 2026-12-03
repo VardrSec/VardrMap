@@ -119,7 +119,9 @@ def test_session_diagnostics_are_bound_persisted_redacted_and_replayable(
         json={"name": "Session", "spec": value},
     ).json()["id"]
     job = _queue(client, auth_headers, program_id, tc).json()["id"]
-    assert client.post(f"/jobs/{job}/claim", headers=auth_headers).status_code == 200
+    claim = client.post(f"/jobs/{job}/claim", headers=auth_headers)
+    assert claim.status_code == 200
+    upload_headers = {**auth_headers, "X-Job-Upload-Token": claim.json()["upload_token"]}
     payload = {
         "test_case_id": value["id"],
         "case_hash": case_hash(value),
@@ -139,14 +141,14 @@ def test_session_diagnostics_are_bound_persisted_redacted_and_replayable(
         ).status_code
         == 404
     )
-    first = client.post(f"/jobs/{job}/upload", headers=auth_headers, json=payload)
+    first = client.post(f"/jobs/{job}/upload", headers=upload_headers, json=payload)
     assert first.status_code == 200, first.text
     assert (
         first.json()["evidence_created"] == 1
         and first.json()["scan_items_created"] == 0
     )
     assert client.post(
-        f"/jobs/{job}/upload", headers=auth_headers, json=payload
+        f"/jobs/{job}/upload", headers=upload_headers, json=payload
     ).json()["already_processed"]
     jobs = client.get(f"/engagements/{program_id}/jobs", headers=auth_headers).json()[
         "jobs"

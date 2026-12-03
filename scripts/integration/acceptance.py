@@ -537,9 +537,9 @@ try:
     guide = req("GET", base + "/playbooks/API-01")
     check("Shared playbook catalog retains version and manual testing guidance",
           catalog["total"] == 3 and guide["version"] == "1.0" and bool(guide["manual_remainder"]))
-    replay = req("POST", "/jobs/" + jid + "/upload", result)
+    req("POST", "/jobs/" + jid + "/upload", result, expected=(409,))
     check(
-        "Repeated upload is idempotent",
+        "Completed job refuses replay without duplicating evidence",
         len(req("GET", base + "/evidence")["evidence"]) == len(evidence),
     )
     chosen = next(x for x in scans if x["type"] == "potential_bola")

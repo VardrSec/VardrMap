@@ -1,5 +1,8 @@
 import json, os, sys
+from contextlib import nullcontext
 from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlsplit
 from rich.console import Console
 
 root = Path(__file__).resolve().parent
@@ -37,11 +40,31 @@ if shim and os.name == "nt":
 client = api.VardrMapClient(
     os.environ["LAB_BACKEND"], os.environ["LAB_RUNNER_KEY"], retries=0
 )
-execute_pending_jobs(
-    client,
-    Console(),
-    yes=True,
-    journal_store=Journal(config.JOURNAL_FILE),
-    backend_url=os.environ["LAB_BACKEND"],
-    limits=resources.RunnerLimits(min_free_disk_bytes=0),
-)
+# This HTTP loopback fixture cannot install Runner's privileged Linux firewall.
+# Model only its process admission; this does not test packet filtering.
+guard = nullcontext()
+if os.environ.get("NM2_MODEL_EGRESS_GUARD") == "1":
+    from vardrrunner import egress_context
+
+    origin = urlsplit(client.base)
+    if (
+        origin.scheme != "http"
+        or origin.hostname != "127.0.0.1"
+        or origin.port is None
+        or config.url_origin(client.base) != client.base
+    ):
+        raise RuntimeError("integration worker requires an exact HTTP loopback Map origin")
+    guard = patch.object(
+        egress_context,
+        "_binding",
+        egress_context.Binding(os.getpid(), None, client.base),
+    )
+with guard:
+    execute_pending_jobs(
+        client,
+        Console(),
+        yes=True,
+        journal_store=Journal(config.JOURNAL_FILE),
+        backend_url=os.environ["LAB_BACKEND"],
+        limits=resources.RunnerLimits(min_free_disk_bytes=0),
+    )

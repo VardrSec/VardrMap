@@ -222,7 +222,8 @@ def test_upload_retains_semantics_in_redacted_evidence_and_receipt(
 ):
     tc = store(client, auth_headers, program_id)
     job = _queue(client, auth_headers, program_id, tc).json()["id"]
-    client.post(f"/jobs/{job}/claim", headers=auth_headers)
+    claim = client.post(f"/jobs/{job}/claim", headers=auth_headers)
+    upload_headers = {**auth_headers, "X-Job-Upload-Token": claim.json()["upload_token"]}
     payload = {
         "case_hash": case_hash(_spec()),
         "executions": [BASELINE, execution()],
@@ -236,9 +237,9 @@ def test_upload_retains_semantics_in_redacted_evidence_and_receipt(
             )
         ],
     }
-    upload = client.post(f"/jobs/{job}/upload", headers=auth_headers, json=payload)
+    upload = client.post(f"/jobs/{job}/upload", headers=upload_headers, json=payload)
     assert upload.status_code == 200, upload.text
-    replay = client.post(f"/jobs/{job}/upload", headers=auth_headers, json=payload)
+    replay = client.post(f"/jobs/{job}/upload", headers=upload_headers, json=payload)
     assert replay.json()["already_processed"] is True
     evidence = client.get(
         f"/engagements/{program_id}/evidence",
@@ -254,7 +255,8 @@ def test_upload_retains_semantics_in_redacted_evidence_and_receipt(
 def test_legacy_receipt_replay_remains_a_noop(client, auth_headers, program_id):
     tc = store(client, auth_headers, program_id)
     job = _queue(client, auth_headers, program_id, tc).json()["id"]
-    client.post(f"/jobs/{job}/claim", headers=auth_headers)
+    claim = client.post(f"/jobs/{job}/claim", headers=auth_headers)
+    upload_headers = {**auth_headers, "X-Job-Upload-Token": claim.json()["upload_token"]}
     payload = {
         "case_hash": case_hash(_spec()),
         "executions": [BASELINE, execution()],
@@ -262,10 +264,10 @@ def test_legacy_receipt_replay_remains_a_noop(client, auth_headers, program_id):
     }
     assert (
         client.post(
-            f"/jobs/{job}/upload", headers=auth_headers, json=payload
+            f"/jobs/{job}/upload", headers=upload_headers, json=payload
         ).status_code
         == 200
     )
     payload["assessments"] = [row()]
-    result = client.post(f"/jobs/{job}/upload", headers=auth_headers, json=payload)
+    result = client.post(f"/jobs/{job}/upload", headers=upload_headers, json=payload)
     assert result.status_code == 200 and result.json()["already_processed"] is True
