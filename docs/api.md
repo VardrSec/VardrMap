@@ -1232,6 +1232,9 @@ List jobs for an engagement, newest first.
 { "jobs": [ <job_object>, ... ], "total": 12, "limit": null, "offset": 0 }
 ```
 `total` counts the jobs matching `status`, regardless of paging.
+Runner-scoped API keys receive job metadata with an empty `config` on this
+historical list and on job status update responses. Pending-job handoff and
+successful claim still deliver the full config to the Runner executing that job.
 
 ### `GET /jobs/pending`
 Return `pending` jobs in engagements accessible with write permission to the authenticated user that are eligible to run now, oldest first. Read by `vardrrunner jobs run`, which executes what it returns once and exits; nothing polls in the background.
