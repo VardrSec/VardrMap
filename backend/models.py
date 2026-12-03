@@ -564,6 +564,7 @@ class ScanJob(Base):
     authorization_contract_required = Column(Boolean, nullable=False, default=False)
     assessment = Column(JSON, nullable=True)                # independent of lifecycle
     status = Column(String(20), default="pending")          # pending | running | done | failed
+    upload_token_hash = Column(String(64), nullable=True)    # fresh capability per successful claim
     # Soft ref to the scan_job this stage waits on. A dependent job stays out of
     # GET /jobs/pending until its parent is "done"; if the parent "failed" the child
     # is auto-failed so it never hangs. NULL = no dependency (eligible immediately).

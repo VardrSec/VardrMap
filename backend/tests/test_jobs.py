@@ -266,8 +266,9 @@ class TestUpdateJob:
         self, client, program_id, auth_headers, outcome
     ):
         jid = _create_job(client, program_id, auth_headers).json()["id"]
-        _claim(client, jid, auth_headers)
-        res = client.patch(f"/jobs/{jid}", json={"status": outcome}, headers=auth_headers)
+        token = _claim(client, jid, auth_headers)["upload_token"]
+        headers = {**auth_headers, "X-Job-Upload-Token": token} if outcome == "pending" else auth_headers
+        res = client.patch(f"/jobs/{jid}", json={"status": outcome}, headers=headers)
         assert res.status_code == 200, res.text
         assert res.json()["status"] == outcome
 
@@ -300,8 +301,13 @@ class TestUpdateJob:
         try:
             jid = _create_job(client, program_id, auth_headers).json()["id"]
             assert client.patch(f"/jobs/{jid}", json={"status": "running"}, headers=runner).status_code == 409
-            _claim(client, jid, runner)
-            assert client.patch(f"/jobs/{jid}", json={"status": "done"}, headers=runner).status_code == 200
+            assert client.patch(f"/jobs/{jid}", json={"status": "done"}, headers=runner).status_code == 409
+            token = _claim(client, jid, runner)["upload_token"]
+            assert client.patch(f"/jobs/{jid}", json={"status": "done"}, headers=runner).status_code == 403
+            assert client.patch(
+                f"/jobs/{jid}", json={"status": "done"},
+                headers={**runner, "X-Job-Upload-Token": token},
+            ).status_code == 200
             assert client.patch(f"/jobs/{jid}", json={"status": "pending"}, headers=runner).status_code == 409
         finally:
             client.delete(f"/auth/apikeys/{key['id']}", headers=auth_headers)
@@ -355,6 +361,8 @@ class TestClaimJob:
         data = res.json()
         assert data["status"] == "running"
         assert data["started_at"] is not None
+        assert len(data["upload_token"]) >= 32
+        assert res.headers["cache-control"] == "no-store"
 
     def test_claim_already_running_returns_409(self, client, program_id, auth_headers):
         jid = _create_job(client, program_id, auth_headers).json()["id"]

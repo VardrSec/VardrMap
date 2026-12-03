@@ -206,13 +206,22 @@ _RESULT = {
 }
 
 
+_CLAIM_TOKENS = {}
+
+
 def _upload(client, headers, job_id, payload=None):
-    return client.post(f"/jobs/{job_id}/upload", json=payload or _RESULT, headers=headers)
+    token = _CLAIM_TOKENS.get(job_id)
+    request_headers = {**headers, **({"X-Job-Upload-Token": token} if token else {})}
+    return client.post(f"/jobs/{job_id}/upload", json=payload or _RESULT, headers=request_headers)
 
 
 def _queued_job(client, headers, pid) -> str:
     tc_id = _store_case(client, headers, pid)
-    return _queue(client, headers, pid, tc_id).json()["id"]
+    job = _queue(client, headers, pid, tc_id).json()["id"]
+    claimed = client.post(f"/jobs/{job}/claim", headers=headers)
+    assert claimed.status_code == 200, claimed.text
+    _CLAIM_TOKENS[job] = claimed.json()["upload_token"]
+    return job
 
 
 def test_upload_creates_scan_items_and_evidence(client, auth_headers, program_id):
@@ -408,6 +417,19 @@ def test_upload_requires_auth(client, auth_headers, program_id):
     assert client.post(f"/jobs/{job_id}/upload", json=_RESULT).status_code == 401
 
 
+def test_pending_and_unbound_gate_uploads_are_rejected(client, auth_headers, program_id):
+    case = _store_case(client, auth_headers, program_id)
+    job = _queue(client, auth_headers, program_id, case).json()["id"]
+    assert client.post(f"/jobs/{job}/upload", json=_RESULT, headers=auth_headers).status_code == 409
+    claimed = client.post(f"/jobs/{job}/claim", headers=auth_headers)
+    assert claimed.status_code == 200, claimed.text
+    assert client.post(f"/jobs/{job}/upload", json=_RESULT, headers=auth_headers).status_code == 403
+    assert client.post(
+        f"/jobs/{job}/upload", json=_RESULT,
+        headers={**auth_headers, "X-Job-Upload-Token": claimed.json()["upload_token"]},
+    ).status_code == 200
+
+
 def test_upload_to_another_users_job_is_404(client, auth_headers, other_headers, program_id):
     job_id = _queued_job(client, auth_headers, program_id)
     assert _upload(client, other_headers, job_id).status_code == 404
@@ -423,12 +445,14 @@ def test_upload_receipt_replay_preserves_notification_noop(client, auth_headers,
 
     case = _store_case(client, auth_headers, program_id)
     job = _queue(client, auth_headers, program_id, case).json()["id"]
+    token = client.post(f"/jobs/{job}/claim", headers=auth_headers).json()["upload_token"]
+    claim_headers = {**auth_headers, "X-Job-Upload-Token": token}
     notify = Mock()
     monkeypatch.setattr(jobs._sse, "notify", notify)
     body = {"test_case_id": "bola-check", "executions": [], "findings": []}
-    assert client.post(f"/jobs/{job}/upload", json=body, headers=auth_headers).status_code == 200
+    assert client.post(f"/jobs/{job}/upload", json=body, headers=claim_headers).status_code == 200
     notify.assert_called_once()
     notify.reset_mock()
-    replay = client.post(f"/jobs/{job}/upload", json=body, headers=auth_headers)
+    replay = client.post(f"/jobs/{job}/upload", json=body, headers=claim_headers)
     assert replay.status_code == 200 and replay.json()["already_processed"] is True
     notify.assert_not_called()

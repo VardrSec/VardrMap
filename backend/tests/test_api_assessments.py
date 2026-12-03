@@ -93,6 +93,12 @@ def store(client, headers, pid):
     return r.json()["id"]
 
 
+def claim_headers(client, headers, job):
+    claimed = client.post(f"/jobs/{job}/claim", headers=headers)
+    assert claimed.status_code == 200, claimed.text
+    return {**headers, "X-Job-Upload-Token": claimed.json()["upload_token"]}
+
+
 def test_claim_snapshot_assessment_and_evidence_provenance(
     client, auth_headers, program_id, other_headers
 ):
@@ -100,6 +106,7 @@ def test_claim_snapshot_assessment_and_evidence_provenance(
     job = _queue(client, auth_headers, program_id, tc).json()["id"]
     claimed = client.post(f"/jobs/{job}/claim", headers=auth_headers)
     assert claimed.status_code == 200
+    upload_headers = {**auth_headers, "X-Job-Upload-Token": claimed.json()["upload_token"]}
     assert claimed.json()["config"]["test_case"] == _spec()
     changed = deepcopy(_spec())
     changed["id"] = "edited-after-claim"
@@ -122,7 +129,7 @@ def test_claim_snapshot_assessment_and_evidence_provenance(
     }
     assert (
         client.post(
-            f"/jobs/{job}/upload", headers=auth_headers, json=payload
+            f"/jobs/{job}/upload", headers=upload_headers, json=payload
         ).status_code
         == 200
     )
@@ -175,8 +182,8 @@ def test_claim_snapshot_assessment_and_evidence_provenance(
         == 404
     )
     assert client.post(
-        f"/jobs/{job}/upload", headers=auth_headers, json=payload
-    ).json()["already_processed"]
+        f"/jobs/{job}/upload", headers=upload_headers, json=payload
+    ).status_code == 409
     assert (
         client.get(
             f"/engagements/{program_id}/evidence",
@@ -187,7 +194,7 @@ def test_claim_snapshot_assessment_and_evidence_provenance(
     )
 
 
-def test_unclaimed_legacy_upload_records_unknown_instead_of_inventing_snapshot(
+def test_unclaimed_legacy_upload_is_rejected_without_inventing_snapshot(
     client, auth_headers, program_id
 ):
     tc = store(client, auth_headers, program_id)
@@ -197,24 +204,18 @@ def test_unclaimed_legacy_upload_records_unknown_instead_of_inventing_snapshot(
         "executions": [BASELINE, execution(), execution("x" * 201)],
         "findings": [],
     }
-    assert (
-        client.post(
-            f"/jobs/{job}/upload", headers=auth_headers, json=payload
-        ).status_code
-        == 200
-    )
+    assert client.post(f"/jobs/{job}/upload", headers=auth_headers, json=payload).status_code == 409
     jobs = client.get(f"/engagements/{program_id}/jobs", headers=auth_headers).json()[
         "jobs"
     ]
     a = next(j["assessment"] for j in jobs if j["id"] == job)
-    assert a["status"] == "inconclusive" and "case_snapshot_missing" in a["reasons"]
+    assert a is None
     evidence = client.get(
         f"/engagements/{program_id}/evidence",
         headers=auth_headers,
         params={"job_id": job},
     ).json()["evidence"]
-    long_identity = next(e for e in evidence if e["identity_id"] is None)
-    assert json.loads(long_identity["body"])["identity_id"] == "x" * 201
+    assert evidence == []
 
 
 def test_legacy_or_mismatched_result_cannot_establish_case_binding(
@@ -222,7 +223,7 @@ def test_legacy_or_mismatched_result_cannot_establish_case_binding(
 ):
     tc = store(client, auth_headers, program_id)
     job = _queue(client, auth_headers, program_id, tc).json()["id"]
-    client.post(f"/jobs/{job}/claim", headers=auth_headers)
+    upload_headers = claim_headers(client, auth_headers, job)
     payload = {
         "test_case_id": "bola-check",
         "executions": [BASELINE, execution()],
@@ -231,14 +232,14 @@ def test_legacy_or_mismatched_result_cannot_establish_case_binding(
     assert (
         client.post(
             f"/jobs/{job}/upload",
-            headers=auth_headers,
+            headers=upload_headers,
             json={**payload, "case_hash": "0" * 64},
         ).status_code
         == 400
     )
     assert (
         client.post(
-            f"/jobs/{job}/upload", headers=auth_headers, json=payload
+            f"/jobs/{job}/upload", headers=upload_headers, json=payload
         ).status_code
         == 200
     )
@@ -254,10 +255,10 @@ def test_provenance_survives_linking_and_is_snapshotted_in_retest(
 ):
     tc = store(client, auth_headers, program_id)
     job = _queue(client, auth_headers, program_id, tc).json()["id"]
-    client.post(f"/jobs/{job}/claim", headers=auth_headers)
+    upload_headers = claim_headers(client, auth_headers, job)
     client.post(
         f"/jobs/{job}/upload",
-        headers=auth_headers,
+        headers=upload_headers,
         json={
             "case_hash": case_hash(_spec()),
             "test_case_id": "bola-check",

@@ -1,10 +1,11 @@
 import hashlib
 import json
 import re
+import secrets
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import exists, or_
 from sqlalchemy.orm import Session, aliased
@@ -17,6 +18,7 @@ import concurrency_budget
 import target_budget
 import duration_budget
 import redaction
+import provenance
 import sse as _sse
 from db import get_db
 from deps import (
@@ -806,6 +808,7 @@ def update_job(
     job_id: str,
     body: JobStatusUpdate,
     background_tasks: BackgroundTasks,
+    upload_token: str | None = Header(default=None, alias="X-Job-Upload-Token"),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -853,7 +856,13 @@ def update_job(
             detail=f"job is {job.status}; it cannot be set to {body.status}{hint}",
         )
 
+    if job.status == "pending" and body.status == "done" and current_user.get("scope") == "runner":
+        raise HTTPException(status_code=409, detail="Runner must claim the job before completion")
+    if job.status == "running" and (body.status == "pending" or current_user.get("scope") == "runner"):
+        provenance.require_claim_token(job, upload_token)
+
     job.status = body.status
+    job.upload_token_hash = None
     if body.status in ("done", "failed"):
         job.completed_at = datetime.now(timezone.utc)
     if body.error_message is not None:
@@ -950,6 +959,7 @@ def claim_job(
             parent.status == "done",
         ).correlate(ScanJob),
     )
+    upload_token = secrets.token_urlsafe(32)
     claimed = (
         db.query(ScanJob)
         .filter(
@@ -962,7 +972,11 @@ def claim_job(
             ~ScanJob.program_id.in_(db.query(Engagement.id).filter(Engagement.stop_work_at.is_not(None))),
         )
         .update(
-            {ScanJob.status: "running", ScanJob.started_at: now, ScanJob.case_snapshot: snapshot},
+            {
+                ScanJob.status: "running", ScanJob.started_at: now,
+                ScanJob.case_snapshot: snapshot,
+                ScanJob.upload_token_hash: hashlib.sha256(upload_token.encode()).hexdigest(),
+            },
             synchronize_session=False,
         )
     )
@@ -988,6 +1002,7 @@ def claim_job(
     execution = None
     if body is not None:
         execution = control.issue(db, job_id, current_user, request, body, target_receipt, duration_receipt)
+    if response is not None:
         control.no_store(response)
     db.commit()
 
@@ -1002,7 +1017,8 @@ def claim_job(
     data = serialize_job(job)
     if job.case_snapshot is not None:
         data["config"] = {**data["config"], "test_case": job.case_snapshot}
-    return {**data, "warnings": warnings, **({"execution_control": execution} if execution else {})}
+    return {**data, "warnings": warnings, "upload_token": upload_token,
+            **({"execution_control": execution} if execution else {})}
 
 
 @router.get("/jobs/{job_id}/execution")
@@ -1064,6 +1080,7 @@ def finish_execution(job_id: str, body: control.FinishControl, request: Request,
     if body.outcome != "uncertain":
         execution.capacity_reserved = False
         job.status = "done" if body.outcome == "completed" else "failed"
+        job.upload_token_hash = None
         job.completed_at = datetime.now(timezone.utc)
         job.error_message = "" if body.outcome == "completed" else body.outcome
     db.commit()
@@ -1250,6 +1267,7 @@ def _finding_description(finding: dict) -> str:
 def upload_job_result(
     job_id: str,
     body: VardrGateUpload,
+    upload_token: str | None = Header(default=None, alias="X-Job-Upload-Token"),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -1288,6 +1306,8 @@ def upload_job_result(
             status_code=400,
             detail=f"job {job_id} is a '{job.tool_type}' job; /upload accepts {_VARDRGATE} results",
         )
+
+    provenance.verify_upload(job, upload_token, {_VARDRGATE})
 
     result = store_gate_result(db, job, body, current_user)
     if result["already_processed"]:

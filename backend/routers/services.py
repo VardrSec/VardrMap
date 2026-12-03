@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -66,6 +66,7 @@ def list_services(
 def bulk_create_services(
     program_id: str,
     body: ServicesBulkCreate,
+    upload_token: str | None = Header(default=None, alias="X-Job-Upload-Token"),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -73,7 +74,7 @@ def bulk_create_services(
     service metadata if the combination already exists rather than creating duplicates."""
     engagement = get_engagement_or_404(program_id, current_user, db)
     require_member_write(engagement, current_user, db)
-    provenance.require_job(db, program_id, body.job_id)
+    provenance.require_job(db, program_id, body.job_id, upload_token=upload_token, service=True)
 
     now = datetime.now(timezone.utc)
     created = 0

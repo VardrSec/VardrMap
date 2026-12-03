@@ -95,6 +95,7 @@ def test_owned_cancel_and_no_forged_completion(
     )
     with _SessionLocal() as db:
         assert db.get(ScanJob, job).status == "failed"
+        assert db.get(ScanJob, job).upload_token_hash is None
 
 
 @pytest.mark.parametrize(
