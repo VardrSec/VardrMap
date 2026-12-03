@@ -66,9 +66,9 @@ def list_services(
 def bulk_create_services(
     program_id: str,
     body: ServicesBulkCreate,
-    upload_token: str | None = Header(default=None, alias="X-Job-Upload-Token"),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
+    upload_token: str | None = Header(default=None, alias="X-Job-Upload-Token"),
 ):
     """VardrRunner posts nmap results here. Upserts on (host, port, protocol) — updates
     service metadata if the combination already exists rather than creating duplicates."""

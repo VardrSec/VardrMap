@@ -808,9 +808,9 @@ def update_job(
     job_id: str,
     body: JobStatusUpdate,
     background_tasks: BackgroundTasks,
-    upload_token: str | None = Header(default=None, alias="X-Job-Upload-Token"),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
+    upload_token: str | None = Header(default=None, alias="X-Job-Upload-Token"),
 ):
     """Release, complete, fail or cancel a job (see _PATCH_TRANSITIONS).
 
@@ -1267,9 +1267,9 @@ def _finding_description(finding: dict) -> str:
 def upload_job_result(
     job_id: str,
     body: VardrGateUpload,
-    upload_token: str | None = Header(default=None, alias="X-Job-Upload-Token"),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
+    upload_token: str | None = Header(default=None, alias="X-Job-Upload-Token"),
 ):
     """Receive a VardrGate result and file it against the engagement.
 

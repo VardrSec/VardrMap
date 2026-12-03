@@ -271,9 +271,9 @@ async def import_results(
     tool_type: ToolType = Form(...),
     file: UploadFile = File(...),
     job_id: str | None = Form(default=None),
-    upload_token: str | None = Header(default=None, alias="X-Job-Upload-Token"),
     current_user: dict[str, str] = Depends(get_current_user),
     db: Session = Depends(get_db),
+    upload_token: str | None = Header(default=None, alias="X-Job-Upload-Token"),
 ):
     engagement = get_engagement_or_404(program_id, current_user, db)
     require_member_write(engagement, current_user, db)
