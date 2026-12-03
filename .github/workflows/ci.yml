@@ -77,7 +77,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: VardrSec/VardrRunner
-          ref: ac129530dfd4965a42de04c0ebf0f46c64979734
+          ref: 9bb4594bab55014214f9a19b22663098dc4cccad
           path: .integration/runner
       - uses: actions/checkout@v7
         with:
