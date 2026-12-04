@@ -1,4 +1,6 @@
 fastapi==0.162.4
+# FastAPI 0.162.4 uses the 1.45 logger API when handling HTTP requests.
+opentelemetry-api==1.45.3
 uvicorn==0.54.0
 python-multipart==0.0.33
 pydantic==2.14.3

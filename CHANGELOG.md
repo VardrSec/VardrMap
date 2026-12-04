@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pin the OpenTelemetry API used by FastAPI so fresh installs can serve requests and sign in.
+
 - Interactive local account setup and password resets let you retry an invalid password or a mismatched confirmation.
 
 - Bind job-linked imports, services, Gate results, and Runner status transitions to a fresh claim-scoped token; manual uploads without a job remain available.
