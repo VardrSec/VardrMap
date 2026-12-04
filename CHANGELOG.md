@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Interactive local account setup and password resets let you retry an invalid password or a mismatched confirmation.
+
 - Bind job-linked imports, services, Gate results, and Runner status transitions to a fresh claim-scoped token; manual uploads without a job remain available.
 
 - Omit stored job config from lists and status responses read with Runner-scoped API keys.

@@ -381,6 +381,56 @@ def test_local_recovery_revokes_browser_sessions_without_reassigning_ownership(
     assert client.get("/me").json()["github_id"] == user_id
 
 
+def test_bootstrap_cli_retries_invalid_password_in_same_session(
+    local_setup, monkeypatch, capsys
+):
+    import local_accounts
+
+    client, sessions = local_setup
+    short = "tiny-secret"
+    answers = iter([short, PASSWORD, NEW_PASSWORD, NEW_PASSWORD, NEW_PASSWORD])
+    prompts = []
+
+    def enter_password(prompt):
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("sys.argv", ["local_accounts", "init", "--username", "operator"])
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr(local_accounts, "SessionLocal", sessions)
+    monkeypatch.setattr(local_accounts.getpass, "getpass", enter_password)
+    local_accounts.main()
+
+    assert [prompt.split()[0] for prompt in prompts] == [
+        "Password", "Password", "Confirm", "Password", "Confirm"
+    ]
+    output = capsys.readouterr()
+    assert "15 to 128" in output.err
+    assert "Passwords do not match" in output.err
+    assert "Local account initialized" in output.out
+    for secret in (short, PASSWORD, NEW_PASSWORD):
+        assert secret not in output.out + output.err
+    assert login(client, NEW_PASSWORD).status_code == 200
+
+
+def test_bootstrap_cli_does_not_retry_invalid_noninteractive_input(monkeypatch, capsys):
+    import local_accounts
+
+    short = "tiny-secret"
+    answers = iter([short])
+    monkeypatch.setenv("VARDRMAP_AUTH_METHODS", "local")
+    monkeypatch.setattr("sys.argv", ["local_accounts", "init", "--username", "operator"])
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    monkeypatch.setattr(local_accounts.getpass, "getpass", lambda prompt: next(answers))
+    with pytest.raises(SystemExit) as raised:
+        local_accounts.main()
+
+    assert raised.value.code == 2
+    output = capsys.readouterr()
+    assert "15 to 128" in output.err
+    assert short not in output.out + output.err
+
+
 def test_bootstrap_cli_never_accepts_password_arguments(local_setup, monkeypatch):
     import local_accounts
 

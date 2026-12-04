@@ -23,6 +23,7 @@ python -m local_accounts init --username operator
 ```
 
 Enter and confirm a 15–128-character password/passphrase without terminal echo.
+If your password is invalid or the confirmation differs, the terminal prompts you again.
 Alternatively add `--generate-password` to generate/display one password in that
 terminal; store it securely. Password arguments are not accepted, preventing
 placement in shell history. Bootstrap is one-time and transactional: concurrent
