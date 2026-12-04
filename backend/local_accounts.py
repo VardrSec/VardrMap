@@ -3,11 +3,29 @@
 import argparse
 import getpass
 import secrets
+import sys
 
 from db import SessionLocal
 from auth_methods import auth_methods
 from local_auth import PASSWORD_HASHER, bootstrap, validate_password
 from models import LocalCredential, LocalSession
+
+
+def prompt_password() -> str:
+    while True:
+        password = getpass.getpass("Password (15–128 characters): ")
+        try:
+            validate_password(password)
+        except ValueError as exc:
+            message = str(exc)
+        else:
+            if password == getpass.getpass("Confirm password: "):
+                return password
+            message = "Passwords do not match"
+
+        if not sys.stdin.isatty():
+            raise ValueError(message)
+        print(message, file=sys.stderr)
 
 
 def main() -> None:
@@ -22,15 +40,12 @@ def main() -> None:
     args = parser.parse_args()
     if "local" not in auth_methods():
         parser.error("Enable local in VARDRMAP_AUTH_METHODS before account setup")
-    password = (
-        secrets.token_urlsafe(32)
-        if args.generate_password
-        else getpass.getpass("Password (15–128 characters): ")
-    )
-    if not args.generate_password and password != getpass.getpass("Confirm password: "):
-        parser.error("Passwords do not match")
     try:
-        validate_password(password)
+        if args.generate_password:
+            password = secrets.token_urlsafe(32)
+            validate_password(password)
+        else:
+            password = prompt_password()
         with SessionLocal() as db:
             if args.action == "init":
                 bootstrap(db, args.username, password)
