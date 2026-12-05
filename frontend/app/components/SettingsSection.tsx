@@ -38,7 +38,8 @@ export function engagementCommands(engagementId: string | null): string[] {
 }
 
 export default function SettingsSection() {
-  const { authFetch, setMessage, selectedEngagement, state } = useAppContext();
+  const { authFetch, navigate, setMessage, selectedEngagement, state } = useAppContext();
+  const fullInstallation = process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full";
   const [keys,       setKeys]       = useState<ApiKey[]>([]);
   const [label,      setLabel]      = useState("");
   const [keyScope,   setKeyScope]   = useState<"full" | "runner">("full");
@@ -158,6 +159,18 @@ export default function SettingsSection() {
     setMessage("Copied.");
   }
 
+  const runnerKeyControl = runnerToken ? (
+    <>
+      <CopyLine text={runnerToken} onCopy={copyCmd} />
+      <Hint>
+        Copy this key now. It is shown once.{" "}
+        <button onClick={generateRunnerKey} className="underline transition hover:text-[#94a3b8]">
+          Generate a new one
+        </button>
+      </Hint>
+    </>
+  ) : <PrimaryButton onClick={generateRunnerKey} label="Generate Runner Key" />;
+
   return (
     <div className="space-y-7">
       <SectionHeader title="Settings" description="Manage personal API keys for external tools like Burp Suite." />
@@ -187,7 +200,20 @@ export default function SettingsSection() {
         </div>
       )}
 
-      <Panel title="Connect Runner">
+      {fullInstallation ? (
+        <Panel title="Connect Runner">
+          <p className="mb-3 text-sm">VardrSec Full includes VardrRunner.</p>
+          <p className="mb-3 text-xs text-muted">
+            The bundled Runner uses this installation’s API address and certificate.
+            You can manage HackerOne scope directly in the dashboard.
+          </p>
+          {selectedEngagement && <PrimaryButton label="Open Scope" onClick={() => navigate("scope")} />}
+          <div className="mt-4 space-y-2">
+            <Hint>Generate a key when you need to connect the bundled Runner.</Hint>
+            {runnerKeyControl}
+          </div>
+        </Panel>
+      ) : <Panel title="Connect Runner">
         <p className="mb-5 text-xs text-muted">
           Run these on the computer that will run your scans. Each step has a Copy button.
         </p>
@@ -202,19 +228,7 @@ export default function SettingsSection() {
           </Step>
 
           <Step n={2} title="Get your runner key">
-            {!runnerToken ? (
-              <PrimaryButton onClick={generateRunnerKey} label="Generate Runner Key" />
-            ) : (
-              <>
-                <CopyLine text={runnerToken} onCopy={copyCmd} />
-                <Hint>
-                  Shown once. You will paste it in the next step.{" "}
-                  <button onClick={generateRunnerKey} className="underline transition hover:text-[#94a3b8]">
-                    Generate a new one
-                  </button>
-                </Hint>
-              </>
-            )}
+            {runnerKeyControl}
           </Step>
 
           <Step n={3} title="Connect this computer">
@@ -278,7 +292,7 @@ export default function SettingsSection() {
             <CopyLine text={VARDRUNNER_JOBS_COMMAND} onCopy={copyCmd} />
           </Step>
         </div>
-      </Panel>
+      </Panel>}
 
       <Panel title="Generate API Key">
         <div className="space-y-3">

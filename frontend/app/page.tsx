@@ -75,6 +75,22 @@ export function AppShell() {
 
   if (!hasWorkspaceSession(session)) return <LoginPanel />;
 
+  const emptyFullWorkspace = process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full" && engagements.length === 0;
+  const firstEngagement = emptyFullWorkspace && state.engagementListStatus === "ready";
+  const showFirstEngagementForm = firstEngagement && activeSection !== "settings";
+  const newEngagementForm = (
+    <NewEngagementForm
+      onCreated={async (id) => {
+        const updated = await loadEngagements();
+        selectEngagement(id);
+        if (firstEngagement && updated?.length === 1 && updated[0].id === id && updated[0].engagement_type === "bug_bounty") {
+          navigate("scope");
+        }
+      }}
+      onMessage={setMessage}
+    />
+  );
+
   // ---------------------------------------------------------------------------
   // App shell
   // ---------------------------------------------------------------------------
@@ -136,11 +152,11 @@ export function AppShell() {
           {/* Create engagement + sign out */}
           {!sidebarCollapsed && (
             <div className="border-t border-[#2e2e2e] px-3 py-4 space-y-2">
-              {!selectedEngagement && (
-                <NewEngagementForm
-                  onCreated={async (id) => { await loadEngagements(); selectEngagement(id); }}
-                  onMessage={setMessage}
-                />
+              {!selectedEngagement && (!emptyFullWorkspace || (firstEngagement && !showFirstEngagementForm)) && (
+                <>
+                  <p className="text-[9px] font-semibold uppercase tracking-widest text-muted">New Engagement</p>
+                  {newEngagementForm}
+                </>
               )}
               <button onClick={() => void logout()}
                 className="w-full rounded-md border border-[#2e2e2e] px-3 py-1.5 text-xs text-muted transition hover:border-[#3a3a3a] hover:text-muted-hover">
@@ -162,6 +178,16 @@ export function AppShell() {
 
           {activeSection === "settings" ? (
             <SettingsSection />
+          ) : showFirstEngagementForm ? (
+            <div className="max-w-lg space-y-4 rounded-xl border border-[#2e2e2e] bg-[#1a1a1a] p-6">
+              <h1 className="text-xl font-semibold">Create your first engagement</h1>
+              <p className="text-sm text-muted">For a HackerOne program, choose Bug Bounty and enter the program name. After you create it, Scope opens so you can paste the program’s scope CSV.</p>
+              {newEngagementForm}
+            </div>
+          ) : emptyFullWorkspace ? (
+            state.engagementListStatus === "failed"
+              ? <button type="button" className="text-sm text-[#f59e0b] hover:underline" onClick={() => void loadEngagements()}>Retry loading engagements</button>
+              : <p role="status" className="text-sm text-muted">Loading engagements…</p>
           ) : !selectedEngagement ? (
             <div className="rounded-2xl border border-dashed border-[#2e2e2e] p-14 text-center">
               <p className="text-sm text-[#3a3a3a]">Create or select an engagement to begin.</p>

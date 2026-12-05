@@ -70,6 +70,10 @@ describe("appReducer", () => {
     it("sets empty string when list is empty", () => {
       const state = appReducer(initialState, { type: "ENGAGEMENTS_LOADED", engagements: [] });
       expect(state.selectedEngagementId).toBe("");
+      expect(state.engagementListStatus).toBe("ready");
+      expect(appReducer(state, { type: "ENGAGEMENTS_LOADING" }).engagementListStatus).toBe("loading");
+      expect(appReducer(state, { type: "ENGAGEMENTS_LOAD_FAILED" }).engagementListStatus).toBe("failed");
+      expect(appReducer(state, { type: "AUTH_LOADED", session: null }).engagementListStatus).toBe("loading");
     });
   });
 
