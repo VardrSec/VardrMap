@@ -141,7 +141,7 @@ jobs:
             ${{ runner.temp }}/vardr-integration-*/acceptance-results.json
             ${{ runner.temp }}/vardr-integration-*/sources.json
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 1
 
   browser:
     name: Browser acceptance
@@ -184,7 +184,7 @@ jobs:
           path: |
             frontend/playwright-report
             frontend/test-results
-          retention-days: 7
+          retention-days: 1
 
   frontend:
     name: Frontend lint + build
