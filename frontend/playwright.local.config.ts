@@ -30,6 +30,7 @@ export default defineConfig({
       timeout: 120_000,
       env: {
         NEXT_PUBLIC_API_URL: "https://127.0.0.1:8766",
+        NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full",
         VARDRMAP_AUTH_METHODS: "github,local",
         AUTH_URL: "https://127.0.0.1:3007",
         AUTH_SECRET: "browser-fixture-auth-secret-only-32-characters",

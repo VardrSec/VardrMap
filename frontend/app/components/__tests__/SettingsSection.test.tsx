@@ -17,6 +17,28 @@ const BASE_ROUTES = {
 };
 
 describe("SettingsSection workflows", () => {
+  beforeEach(() => {
+    jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "" });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it("opens scope directly in Full and only generates a runner key on request", async () => {
+    process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION = "full";
+    const navigate = jest.fn();
+    const { authFetch } = renderWithApp(<SettingsSection />, {
+      routes: { ...BASE_ROUTES, "POST /auth/apikeys": { body: { id: "key-1", token: "fixture-only" } } },
+      overrides: { navigate, selectedEngagement: { id: "e-9", name: "Scope practice" } as never },
+    });
+    expect(await screen.findByText("VardrSec Full includes VardrRunner.")).toBeInTheDocument();
+    expect(screen.queryByText("pipx install vardrrunner")).not.toBeInTheDocument();
+    expect(screen.queryByText(/^vardrrunner init/)).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Open Scope" }));
+    expect(navigate).toHaveBeenCalledWith("scope");
+    expect(authFetch).not.toHaveBeenCalledWith("/auth/apikeys", expect.objectContaining({ method: "POST" }));
+    await userEvent.click(screen.getByRole("button", { name: "Generate Runner Key" }));
+    expect(await screen.findByText("fixture-only")).toBeInTheDocument();
+  });
+
   it("sets up the runner with the guided init command and no key on the command line", () => {
     const cmd = runnerInitCommand("https://api.example.test");
     expect(cmd).toBe("vardrrunner init --url https://api.example.test --no-install-tools");

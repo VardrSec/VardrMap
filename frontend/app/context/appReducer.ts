@@ -6,6 +6,7 @@ export type AppState = {
   session: AppSession | null;
   authLoading: boolean;
   engagements: Engagement[];
+  engagementListStatus: "loading" | "ready" | "failed";
   selectedEngagementId: string;
   activeSection: Section;
   message: string;
@@ -17,6 +18,8 @@ export type AppState = {
 
 export type AppAction =
   | { type: "AUTH_LOADED"; session: AppSession | null }
+  | { type: "ENGAGEMENTS_LOADING" }
+  | { type: "ENGAGEMENTS_LOAD_FAILED" }
   | { type: "ENGAGEMENTS_LOADED"; engagements: Engagement[] }
   | { type: "PROGRAM_SELECT"; id: string }
   | { type: "ENGAGEMENT_UPDATED"; engagement: Engagement }
@@ -37,6 +40,7 @@ export const initialState: AppState = {
   session: null,
   authLoading: true,
   engagements: [],
+  engagementListStatus: "loading",
   selectedEngagementId: "",
   activeSection: "dashboard",
   message: "",
@@ -49,7 +53,13 @@ export const initialState: AppState = {
 export function appReducer(state: AppState, action: AppAction): AppState {
   switch (action.type) {
     case "AUTH_LOADED":
-      return { ...state, session: action.session, authLoading: false };
+      return { ...state, session: action.session, authLoading: false, engagementListStatus: "loading" };
+
+    case "ENGAGEMENTS_LOADING":
+      return { ...state, engagementListStatus: "loading" };
+
+    case "ENGAGEMENTS_LOAD_FAILED":
+      return { ...state, engagementListStatus: "failed", message: "Failed to load engagements." };
 
     case "ENGAGEMENTS_LOADED": {
       const engagements = action.engagements;
@@ -57,7 +67,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         state.selectedEngagementId && engagements.some((p) => p.id === state.selectedEngagementId)
           ? state.selectedEngagementId
           : engagements[0]?.id ?? "";
-      return { ...state, engagements, selectedEngagementId };
+      return { ...state, engagements, selectedEngagementId, engagementListStatus: "ready" };
     }
 
     case "PROGRAM_SELECT":

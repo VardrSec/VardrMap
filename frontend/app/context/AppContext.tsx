@@ -61,7 +61,7 @@ export type AppContextValue = {
   navigate: (section: Section) => void;
   navigateToDashboard: (toolOrAction?: string) => void;
   refreshSelectedEngagement: (engagementId?: string) => Promise<void>;
-  loadEngagements: () => Promise<void>;
+  loadEngagements: () => Promise<Engagement[] | undefined>;
   deleteEngagement: () => Promise<void>;
   promoteScanToFinding: (scan: ScanItem) => void;
   promoteToReport: (finding: Finding) => void;
@@ -121,15 +121,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const loadEngagements = useCallback(async () => {
+    dispatch({ type: "ENGAGEMENTS_LOADING" });
     try {
       const res = await authFetch("/engagements");
       if (!res.ok) throw new Error();
       const data = await res.json();
-      const engagements = Array.isArray(data?.engagements) ? data.engagements.map(normalizeEngagement) : [];
+      if (!Array.isArray(data?.engagements)) throw new Error();
+      const engagements: Engagement[] = data.engagements.map(normalizeEngagement);
       dispatch({ type: "ENGAGEMENTS_LOADED", engagements });
+      return engagements;
     } catch (error) {
       if (error instanceof SessionExpiredError) return;
-      dispatch({ type: "SET_MESSAGE", message: "Failed to load engagements." });
+      dispatch({ type: "ENGAGEMENTS_LOAD_FAILED" });
+      return undefined;
     }
   }, [authFetch]);
 

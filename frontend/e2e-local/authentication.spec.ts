@@ -38,15 +38,24 @@ test("real HTTPS login, CSRF-protected work, password rotation and logout", asyn
     return response.status;
   }, api);
   expect(rejected).toBe(403);
+  await expect(page.getByRole("heading", { name: "Create your first engagement" })).toBeVisible();
   await page.getByLabel("Engagement name").fill("Local authenticated assessment");
-  await page.getByLabel("Engagement type").selectOption("internal");
+  await page.getByLabel("Engagement type").selectOption("bug_bounty");
   const created = page.waitForResponse(response => response.url() === api + "/engagements" && response.request().method() === "POST");
   await page.getByRole("button", { name: "Create Engagement", exact: true }).click();
   expect((await created).ok()).toBeTruthy();
+  await expect(page.getByRole("heading", { name: "Scope", exact: true })).toBeVisible();
+  const scopeImport = page.getByRole("heading", { name: "Import from a scope CSV" }).locator("..");
+  await scopeImport.getByRole("textbox").fill("identifier,asset_type,eligible_for_submission\napp.example.test,URL,true");
+  await scopeImport.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(page.getByText(/1 in-scope · 0 out-of-scope/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Import 1 new item" })).toBeVisible();
   await page.reload();
   await expect(page.getByLabel("Active Engagement").locator("option", { hasText: "Local authenticated assessment" })).toHaveCount(1);
 
   await page.locator("nav").getByRole("button", { name: /Settings$/ }).click();
+  await expect(page.getByText("VardrSec Full includes VardrRunner.")).toBeVisible();
+  await expect(page.getByText(/pipx install vardrrunner/)).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Local account password" })).toBeVisible();
   // Real readiness/heartbeat APIs; the create-all SQLite fixture deliberately
   // lacks an Alembic marker and must never appear fully ready.

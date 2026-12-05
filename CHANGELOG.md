@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- VardrSec Full identifies its bundled Runner in Settings and opens Scope after you create your first Bug Bounty engagement.
+
 - Pin the OpenTelemetry API used by FastAPI so fresh installs can serve requests and sign in.
 
 - Interactive local account setup and password resets let you retry an invalid password or a mismatched confirmation.

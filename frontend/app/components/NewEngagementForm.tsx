@@ -105,8 +105,6 @@ export default function NewEngagementForm({ onCreated, onMessage }: Props) {
 
   return (
     <div className="space-y-2">
-      <p className="text-[9px] font-semibold uppercase tracking-widest text-muted">New Engagement</p>
-
       <input className={inputCls} placeholder="Engagement name" aria-label="Engagement name"
         value={name} onChange={(e) => setName(e.target.value)} />
 
