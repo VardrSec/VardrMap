@@ -66,6 +66,7 @@ jobs:
       - name: Restore shared source-build cache
         id: cache
         continue-on-error: true
+        timeout-minutes: 5
         if: github.event_name != 'workflow_dispatch' || !inputs.clean_build
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -138,6 +139,7 @@ jobs:
       - name: Save trusted main source-build cache
         if: steps.cache-export.outcome == 'success' && steps.cache-export.outputs.ready == 'true'
         continue-on-error: true
+        timeout-minutes: 5
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ env.CACHE_DIR }}
