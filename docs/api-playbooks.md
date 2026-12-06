@@ -126,5 +126,5 @@ because a tool ran; citing the wrong run's evidence; mixing a draft write-up wit
 a client deliverable; omitting unknown/untested operations from limitations.
 
 **Manual remainder:** business impact, final report review and deciding what to
-hand to the client. The integration tests simulate those decisions on synthetic data; professional
-sign-off remains an operator responsibility.
+hand to the client. The integration tests simulate those decisions on synthetic
+data; professional sign-off remains an operator responsibility.

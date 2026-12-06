@@ -18,6 +18,8 @@ requests, and static assets retain the existing paths and enforcement.
 
 Use browser developer tools to inspect response headers, verify that the
 nonce changes for each HTML response, and check report-only violations.
-Report-only violations do not establish that scripts would run correctly
-under an enforced policy. The existing framing, base URI and object controls
-remain enforced.
+An absence of report-only violations does not establish that every script
+would run correctly under enforcement. Verify sign-in, authenticated navigation,
+local-account setup and HTML caching before enabling an enforced script policy;
+measure the cost of dynamic rendering in the intended deployment. The existing
+framing, base URI and object controls remain enforced.
