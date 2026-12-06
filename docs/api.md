@@ -262,6 +262,9 @@ Returns the identity resolved from the current token. Useful for verifying that 
 
 ### `GET /auth/apikeys`
 List the current user's API keys. Does not return the token or hash — only metadata.
+Active installation keys have scope `contact`, an owner and an installation binding.
+For these keys, `last_used_at` records the last acknowledged contact report.
+Revoked installation records appear separately in `revoked_contacts`.
 
 **Response**
 ```json
@@ -300,6 +303,30 @@ Generate a new API key. The plaintext token is returned **once** in this respons
 
 ### `DELETE /auth/apikeys/{key_id}`
 Revoke an API key. Returns 404 if the key does not belong to the current user.
+Revoking installation contact retains its binding and disables the credential even
+when the host is offline.
+
+### `POST /auth/apikeys/contact`
+
+The signed-in local owner registers a protected host credential using `key_id`
+(UUID), `binding` (SHA-256 of the installation identity) and `verifier` (SHA-256
+of the host-generated secret). Cookie authentication requires the verified origin
+and CSRF token. The response contains the key ID, binding, owner and scope.
+Identical retries return the same identity. A conflicting or revoked binding
+returns 409. Explicit reconnection includes the exact revoked `predecessor` ID,
+a new ID and a fresh verifier.
+
+### `GET /auth/apikeys/contact/{binding}`
+
+The authenticated local owner can look up the exact installation key and its
+revocation state for recovery.
+
+### `GET /installation/contact` and `POST /installation/contact`
+
+The host presents its contact credential as a bearer token. GET verifies the
+bound identity without changing the contact time. POST records contact for that
+same installation after host activation. Both return ID, owner, binding and scope.
+Job and administrative endpoints reject this credential.
 
 **Response**
 ```json

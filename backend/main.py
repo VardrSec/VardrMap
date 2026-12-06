@@ -192,6 +192,7 @@ app.include_router(runner.router)
 app.include_router(proposals.router)
 
 app.include_router(apikeys.router,      dependencies=_full)
+app.include_router(apikeys.contact_router)
 app.include_router(assets.router,       dependencies=_full)
 app.include_router(api_surface.router,  dependencies=_full)
 app.include_router(api_coverage.router, dependencies=_full)
