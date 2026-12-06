@@ -1,4 +1,4 @@
-# Local API engagement acceptance
+# Local integration tests
 
 Run with the VardrMap backend Python environment, a VardrRunner environment with
 its dependencies installed, Git and Go (matching VardrGate's `go.mod`). From the
@@ -9,9 +9,9 @@ $env:NM2_MODEL_EGRESS_GUARD = "1"
 backend/venv/Scripts/python.exe scripts/integration/run.py --runner ../VardrRunner --gate ../VardrGate --runner-python ../VardrRunner/venv/Scripts/python.exe
 ```
 
-For current Runner versions, this flag models queue admission only inside the
+`NM2_MODEL_EGRESS_GUARD` is a test-only compatibility setting. It models queue admission only inside the
 HTTP loopback fixture. It does not install or test Runner's Linux packet firewall.
-Clear it when running the historical compatibility matrix below.
+Unset it when running the historical compatibility matrix below.
 
 Use `--go /path/to/go` for a compiler outside PATH and `--output /scratch/path`
 to select the parent artifact directory. The harness snapshots tracked and
@@ -141,5 +141,5 @@ uploads without retaining semantic conclusions. An old Runner may leave the
 reader's `value_env` unresolved. An old Gate may run without the new strategy
 and provenance behavior. Do not treat job completion or zero findings from these
 mixed versions as proof of a clean authorization assessment. Re-run the strict
-contract using the exact release candidates before rollout; do not infer support
+contract using the exact component revisions before rollout; do not infer support
 from version strings or the baseline suite alone.

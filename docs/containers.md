@@ -1,11 +1,11 @@
-# Development containers
+# Component container builds
 
 For an operator installation, use the distribution’s
 [Full setup](https://github.com/VardrSec/VardrSec/blob/main/docs/installation.md),
 which selects compatible component pins and manages PostgreSQL, HTTPS and state.
 For CLI-only use without Map, choose
 [Mapless](https://github.com/VardrSec/VardrSec/blob/main/docs/mapless.md).
-The image-build instructions here are for component development, not a second
+These image-build instructions are for contributors, not a separate operator
 installation path.
 
 The backend Python 3.12 and frontend Node 24 bases use reviewed Debian Trixie

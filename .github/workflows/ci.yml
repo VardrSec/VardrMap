@@ -89,7 +89,7 @@ jobs:
       - name: Verify PostgreSQL migrations, local accounts and submitted-result fixtures
         working-directory: backend
         run: python -m pytest postgres_tests -v
-      # Exact development companions for NM-1/NM-2 closeout, independently of
+      # Exact companion revisions for authorization and managed-runtime tests, independently of
       # production distribution pins. A pin change remains a separate verified PR.
       - uses: actions/checkout@v7
         if: github.event_name != 'pull_request'
