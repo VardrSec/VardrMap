@@ -23,8 +23,7 @@ in the dashboard. Full already includes VardrRunner.
 For a CLI-only installation without Map or PostgreSQL, follow the distribution’s
 [Mapless workflow](https://github.com/VardrSec/VardrSec/blob/main/docs/mapless.md).
 Full and Mapless have separate state and identities; choosing Mapless is not a
-migration of a Full installation. The native commands below are for developing
-Map itself, not an alternative Community installation walkthrough.
+migration of a Full installation.
 
 ## Capabilities
 
@@ -86,53 +85,6 @@ Notifications require validated HTTPS destinations, address checks and disabled
 redirects. Read the [security model](docs/security-model.md) and
 [local authentication guide](docs/local-authentication.md) for details and limits.
 No security control here is a promise of immunity to every attack.
-
-## Development setup
-
-| Layer | Stack |
-|---|---|
-| Frontend | Next.js App Router and TypeScript |
-| Backend | FastAPI, SQLAlchemy and Alembic |
-| Database | PostgreSQL using psycopg3 |
-| Authentication | Explicitly configured local accounts, GitHub OAuth, or both; separate API keys |
-
-The following is the existing GitHub-only development setup. Local browser
-accounts require the separately documented trusted HTTPS configuration.
-
-```sh
-cd backend
-python -m venv venv
-# Activate the virtual environment for your operating system.
-pip install -r requirements.txt
-cp .env.example .env
-```
-
-Generate a secret with `python -c "import secrets; print(secrets.token_hex(32))"`.
-Set `BACKEND_JWT_SECRET` in `backend/.env` to that value and configure your database.
-Then start the backend.
-
-```sh
-uvicorn main:app --reload
-```
-
-```sh
-cd frontend
-npm install
-cp .env.example .env.local
-```
-
-Set `BACKEND_JWT_SECRET` in `frontend/.env.local` to the same value as the backend.
-Run the generator again for an independent `AUTH_SECRET`. Configure your GitHub
-OAuth credentials, then start the frontend.
-
-```sh
-npm run dev
-```
-
-Configure `VARDRMAP_AUTH_METHODS=github`, `local` or `github,local` consistently
-on both services. Do not disable TLS verification or expose the database to fix
-setup errors. Apply matching migrations and component versions before using
-features that require them.
 
 ## Documentation
 

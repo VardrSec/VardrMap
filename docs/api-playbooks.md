@@ -4,8 +4,7 @@ For authenticated callers, add reviewed [identity preflight](identity-preflight.
 checks before running a case. A passed session check establishes matching principal
 metadata at that moment; the resource still needs its own legitimate allow baseline.
 
-Edition 1, 2026-10-11. The workflows are exercised by the controlled
-[local integration tests](../scripts/integration/README.md).
+Edition 1, 2026-10-11.
 These are operator runbooks; reading them queues nothing and grants no access.
 The original version 1.0 definitions live in `backend/api_playbooks.json`, served
 on demand to the case builder and Runner MCP (`list_api_playbooks`,
