@@ -30,6 +30,7 @@ describe("SettingsSection workflows", () => {
       overrides: { navigate, selectedEngagement: { id: "e-9", name: "Scope practice" } as never },
     });
     expect(await screen.findByText("VardrSec Full includes VardrRunner.")).toBeInTheDocument();
+    await userEvent.click(screen.getByText("Advanced manual connection and recovery"));
     expect(screen.queryByText("pipx install vardrrunner")).not.toBeInTheDocument();
     expect(screen.queryByText(/^vardrrunner init/)).not.toBeInTheDocument();
     for (const command of ["vardrsec connect", "vardrsec doctor", "vardrsec disconnect"]) {
@@ -60,11 +61,27 @@ describe("SettingsSection workflows", () => {
       } },
     } });
     expect(await screen.findByText("Recent report")).toBeInTheDocument();
+    await userEvent.click(screen.getByText("Advanced manual connection and recovery"));
     await userEvent.click(screen.getByRole("button", { name: "Generate Runner Key" }));
     expect(await screen.findByText("vmap_new_secret")).toBeInTheDocument();
     expect(screen.getByText("Runner key generated. Complete the connection on your computer.")).toBeInTheDocument();
     expect(screen.getByText(/those reports do not identify which key is saved/)).toBeInTheDocument();
     expect(screen.queryByText(/Runner connected|Connection verified/i)).not.toBeInTheDocument();
+  });
+
+  it("shows revoked installation contact separately from active keys and execution", async () => {
+    process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION = "full";
+    renderWithApp(<SettingsSection />, { routes: {
+      ...BASE_ROUTES,
+      "GET /auth/apikeys": { body: { keys: [], revoked_contacts: [{
+        id: "contact-id", owner: "local:owner", scope: "contact", installation_binding: "bound-installation",
+        revoked_at: new Date().toISOString(), last_used_at: new Date().toISOString(),
+      }] } },
+    } });
+    expect(await screen.findByText("Access revoked")).toBeInTheDocument();
+    expect(screen.getByText("vardrsec finish-setup --reconnect")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Revoke" })).not.toBeInTheDocument();
+    expect(screen.getByText(/Execution requires separate owner authorization/)).toBeInTheDocument();
   });
 
   it("preserves the existing Runner key when replacement generation fails", async () => {
@@ -124,6 +141,7 @@ describe("SettingsSection workflows", () => {
       "DELETE /auth/apikeys/r1": { status: 204 },
     };
     const { setMessage } = renderWithApp(<SettingsSection />, { routes });
+    await userEvent.click(screen.getByText("Advanced manual connection and recovery"));
     await userEvent.click(screen.getByRole("button", { name: "Generate Runner Key" }));
     expect(await screen.findByText("vmap_working_secret")).toBeInTheDocument();
     routes["GET /auth/apikeys"] = { body: { keys: [] } };
@@ -232,6 +250,25 @@ describe("SettingsSection workflows", () => {
     // The self-update command comes first; pipx is the fallback for 0.49 and older.
     expect(update.compareDocumentPosition(pipx) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText(/On VardrRunner 0.49 or older/)).toBeInTheDocument();
+  });
+
+  it("recovers the key list after an uncertain revocation without sending another delete", async () => {
+    const routes: Record<string, Route> = {
+      ...BASE_ROUTES,
+      "GET /auth/apikeys": { body: { keys: [{ id: "k1", label: "Existing key" }] } },
+      "DELETE /auth/apikeys/k1": { ok: false, status: 503 },
+    };
+    const { authFetch, setMessage } = renderWithApp(<SettingsSection />, { routes });
+    await screen.findByText("Existing key");
+    routes["GET /auth/apikeys"].body = {};
+    await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    expect(await screen.findByText(/Active key list unavailable/)).toBeInTheDocument();
+    expect(setMessage).toHaveBeenCalledWith(expect.stringContaining("Revocation could not be confirmed"));
+    expect(screen.queryByText("No API keys yet.")).not.toBeInTheDocument();
+    routes["GET /auth/apikeys"].body = { keys: [] };
+    await userEvent.click(screen.getByRole("button", { name: "Retry loading keys" }));
+    expect(await screen.findByText("No API keys yet.")).toBeInTheDocument();
+    expect(authFetch.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(1);
   });
 
   it("loads and renders existing API keys on mount", async () => {

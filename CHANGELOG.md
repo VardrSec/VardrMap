@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fresh Full setup registers an owner-bound contact credential. Settings shows its last contact and revocation state. Execution requires separate authorization. An unavailable key inventory or uncertain revocation is displayed explicitly.
+
 - VardrSec Full identifies its bundled Runner in Settings and opens Scope after you create your first Bug Bounty engagement.
 
 - Pin the OpenTelemetry API used by FastAPI so fresh installs can serve requests and sign in.

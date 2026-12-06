@@ -161,6 +161,29 @@ def test_runner_keys_reach_only_runner_routes(client, engagement_and_job, runner
     )
 
 
+def test_contact_credentials_have_no_application_authority(client, engagement_and_job):
+    import hashlib
+    from models import ApiKey
+    from tests.conftest import _SessionLocal
+
+    token = "vmct_" + "z" * 43
+    with _SessionLocal() as db:
+        key = ApiKey(github_id="gh_inventory_owner", key_hash=hashlib.sha256(token.encode()).hexdigest(),
+                     scope="contact", installation_binding="b" * 64)
+        db.add(key)
+        db.commit()
+        try:
+            for route, method in _routes():
+                if _key(route, method) in PUBLIC | AUTHENTICATION or route.path == "/installation/contact":
+                    continue
+                response = client.request(method, _url(route, engagement_and_job),
+                                          headers={"Authorization": "Bearer " + token}, json={})
+                assert response.status_code in (401, 403), (method, route.path, response.status_code)
+        finally:
+            db.delete(key)
+            db.commit()
+
+
 def test_outsiders_never_reach_engagement_routes(client, engagement_and_job, other_headers):
     leaks = []
     for route, method in _routes(scoped=True):

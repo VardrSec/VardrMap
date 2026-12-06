@@ -1,6 +1,9 @@
 """Local cookies preserve existing tenant checks, and never bypass CSRF/revocation."""
 
 from datetime import timedelta
+import hashlib
+import secrets
+import uuid
 
 import pytest
 from fastapi.testclient import TestClient
@@ -66,6 +69,38 @@ def csrf_headers(client):
     result = client.get("/auth/local/session")
     assert result.status_code == 200
     return {"Origin": ORIGIN, "X-CSRF-Token": result.json()["csrfToken"]}
+
+
+def test_contact_registration_resume_contact_and_offline_revocation(local_setup):
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    login(client)
+    headers = csrf_headers(client)
+    token = "vmct_" + secrets.token_urlsafe(32)
+    bearer = {"Authorization": "Bearer " + token}
+    payload = {"key_id": str(uuid.uuid4()), "binding": "a" * 64,
+               "verifier": hashlib.sha256(token.encode()).hexdigest()}
+    path = "/auth/apikeys/contact"
+    assert client.post(path, json=payload).status_code == 403
+    for _ in range(2):
+        response = client.post(path, json=payload, headers=headers)
+        assert response.status_code == 200
+        assert response.json() == {"owner": owner, "id": payload["key_id"], "binding": payload["binding"], "scope": "contact"}
+    assert client.post(path, json={**payload, "key_id": str(uuid.uuid4())}, headers=headers).status_code == 409
+    assert len(client.get("/auth/apikeys").json()["keys"]) == 1
+    assert client.get("/installation/contact", headers=bearer).json() == response.json()
+    assert client.post("/installation/contact", headers=bearer).json() == response.json()
+    assert client.delete("/auth/apikeys/" + payload["key_id"], headers=headers).status_code == 200
+    assert client.post("/installation/contact", headers=bearer).status_code == 401
+    assert client.post(path, json=payload, headers=headers).status_code == 409
+    new_token = "vmct_" + secrets.token_urlsafe(32)
+    replacement = {**payload, "predecessor": payload["key_id"], "key_id": str(uuid.uuid4()),
+                   "verifier": hashlib.sha256(new_token.encode()).hexdigest()}
+    assert client.post(path, json={**replacement, "predecessor": str(uuid.uuid4())}, headers=headers).status_code == 409
+    assert client.post(path, json=replacement, headers=headers).status_code == 200
+    assert client.post(path, json=replacement, headers=headers).status_code == 200
+    assert client.get("/installation/contact", headers=bearer).status_code == 401
+    assert client.get("/installation/contact", headers={"Authorization": "Bearer " + new_token}).json()["id"] == replacement["key_id"]
 
 
 def test_bootstrap_is_once_and_uses_existing_owner_membership(local_setup):

@@ -44,7 +44,7 @@ export function engagementCommands(engagementId: string | null): string[] {
 export default function SettingsSection() {
   const { authFetch, navigate, setMessage, selectedEngagement, state } = useAppContext();
   const fullInstallation = process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full";
-  const [keys,       setKeys]       = useState<ApiKey[]>([]);
+  const [keys,       setKeys]       = useState<ApiKey[] | "loading" | "unavailable">("loading");
   const [label,      setLabel]      = useState("");
   const [keyScope,   setKeyScope]   = useState<"full" | "runner">("full");
   const [newToken,   setNewToken]   = useState<string | null>(null);
@@ -58,12 +58,13 @@ export default function SettingsSection() {
 
   const loadKeys = useCallback(async () => {
     try {
-      const res = await authFetch("/auth/apikeys");
+      const res = await authFetch("/auth/apikeys", { cache: "no-store" });
       if (!res.ok) throw new Error();
       const data = await res.json();
-      setKeys(Array.isArray(data?.keys) ? data.keys : []);
-    } catch { setMessage("Failed to load API keys."); }
-  }, [authFetch, setMessage]);
+      if (!Array.isArray(data?.keys)) throw new Error();
+      setKeys([...data.keys, ...(data.revoked_contacts ?? [])]);
+    } catch { setKeys("unavailable"); }
+  }, [authFetch]);
 
   useEffect(() => { void loadKeys(); }, [loadKeys]);
 
@@ -117,14 +118,21 @@ export default function SettingsSection() {
   async function revoke(keyId: string) {
     try {
       const res = await authFetch(`/auth/apikeys/${keyId}`, { method: "DELETE" });
-      if (!res.ok) throw new Error();
+      if (!res.ok) {
+        if (res.status >= 500 || res.status === 404) throw new Error();
+        setMessage("Failed to revoke API key.");
+        return;
+      }
       if (newToken) setNewToken(null);
       setRunnerKey(current => current.status === "generated" && current.id === keyId
         ? { status: "revoked" } : current);
       setVerifyState("idle");
       await loadKeys();
       setMessage("API key revoked.");
-    } catch { setMessage("Failed to revoke API key."); }
+    } catch {
+      await loadKeys();
+      setMessage("Revocation could not be confirmed. Check Active Keys before retrying.");
+    }
   }
 
   async function generateRunnerKey() {
@@ -185,6 +193,9 @@ export default function SettingsSection() {
     <PrimaryButton onClick={generateRunnerKey} label="Generate Runner Key" />
   </>;
 
+  const contacts = Array.isArray(keys) ? keys.filter(key => key.scope === "contact") : [];
+  const activeKeys = Array.isArray(keys) ? keys.filter(key => !key.revoked_at) : [];
+
   return (
     <div className="space-y-7">
       <SectionHeader title="Settings" description="Manage personal API keys for external tools like Burp Suite." />
@@ -218,11 +229,23 @@ export default function SettingsSection() {
         <Panel title="Connect Runner">
           <p className="mb-3 text-sm">VardrSec Full includes VardrRunner.</p>
           <p className="mb-3 text-xs text-muted">
-            The bundled Runner uses this installation’s API address and certificate.
-            You can manage HackerOne scope directly in the dashboard.
+            Full setup saves a contact-only credential on your computer. Execution requires separate owner authorization.
+            Resume interrupted enrollment with <code>vardrsec finish-setup</code>.
           </p>
+          {keys === "unavailable" ? <p role="status">Installation contact status unavailable.</p>
+            : keys === "loading" ? <p role="status">Checking installation contact…</p>
+            : !contacts.length ? <p>No automatic enrollment recorded for this account.</p>
+            : contacts.map(key => <div key={key.id} className="mb-3 text-sm">
+                <p>{key.revoked_at ? "Access revoked" : key.last_used_at ? "Host reported contact" : "Awaiting host confirmation"}</p>
+                {key.revoked_at && <p>To reconnect this installation, sign in through <code>vardrsec finish-setup --reconnect</code> on its host.</p>}
+                {key.last_used_at && <p>Last confirmed contact {new Date(key.last_used_at).toLocaleString()}</p>}
+                <details className="text-xs text-muted"><summary>Installation details</summary>
+                  <p>Owner {key.owner}</p><p>Installation {key.installation_binding}</p><p>Key {key.id}</p>
+                </details>
+              </div>)}
           {selectedEngagement && <PrimaryButton label="Open Scope" onClick={() => navigate("scope")} />}
-          <div className="mt-4 space-y-5">
+          <details className="mt-4 space-y-5">
+            <summary className="cursor-pointer text-sm">Advanced manual connection and recovery</summary>
             <Step n={1} title="Generate a Runner key">
               {runnerKeyControl}
               <Hint>Generating a key does not configure your computer.</Hint>
@@ -241,7 +264,7 @@ export default function SettingsSection() {
               <CopyLine text="vardrsec disconnect" onCopy={copyCmd} />
               <Hint>Disconnect removes the local connection. Revoke the key under Active Keys below to prevent further API access with it.</Hint>
             </div>
-          </div>
+          </details>
         </Panel>
       ) : <Panel title="Connect Runner">
         <p className="mb-5 text-xs text-muted">
@@ -346,7 +369,7 @@ export default function SettingsSection() {
             </div>
             <p className="mt-1.5 text-[10px] text-muted">
               {keyScope === "runner"
-                ? "Runner keys can only poll jobs, post imports, and send heartbeats — safe to place on a server."
+                ? "Runner keys can report contact, create and claim jobs, and submit results within the account’s permissions."
                 : "Full-access keys can call any endpoint."}
             </p>
           </div>
@@ -395,11 +418,13 @@ export default function SettingsSection() {
       </Panel>
 
       <Panel title="Active Keys">
-        {keys.length === 0 ? (
+        {keys === "loading" ? <p>Loading API keys…</p> : keys === "unavailable" ? (
+          <p role="status">Active key list unavailable. <button className="underline" onClick={loadKeys}>Retry loading keys</button></p>
+        ) : activeKeys.length === 0 ? (
           <p className="text-sm text-[#3a3a3a]">No API keys yet.</p>
         ) : (
           <div className="space-y-2">
-            {keys.map((key) => (
+            {activeKeys.map((key) => (
               <div key={key.id} className="flex items-center justify-between rounded-lg border border-[#2e2e2e] bg-[#161616] px-4 py-3">
                 <div>
                   <div className="flex items-center gap-2">
@@ -411,14 +436,14 @@ export default function SettingsSection() {
                         ? "bg-[#f59e0b12] text-[#f59e0b]"
                         : "bg-[#6b7280]/10 text-[#6b7280]"
                     }`}>
-                      {key.scope === "runner" ? "runner" : "full"}
+                      {key.scope ?? "full"}
                     </span>
                   </div>
                   <div className="mt-0.5 font-mono text-xs text-muted">
                     Created {key.created_at ? new Date(key.created_at).toLocaleDateString() : "—"}
                     {key.last_used_at && (
                       <span className="ml-3">
-                        Last used {new Date(key.last_used_at).toLocaleDateString()}
+                        {key.scope === "contact" ? "Last contact" : "Last used"} {new Date(key.last_used_at).toLocaleString()}
                       </span>
                     )}
                   </div>

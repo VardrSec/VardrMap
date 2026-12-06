@@ -44,6 +44,8 @@ def get_current_user(
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Unauthorized")
     token = authorization.split(" ", 1)[1].strip()
+    if token.startswith("vmct_"):
+        raise HTTPException(status_code=403, detail="Installation contact credential only")
     if token.startswith(_API_KEY_PREFIX):
         return _resolve_api_key(token, db)
     return _resolve_jwt(token)
@@ -54,6 +56,8 @@ def _resolve_api_key(token: str, db: Session) -> dict[str, str]:
     api_key = db.query(ApiKey).filter(ApiKey.key_hash == key_hash).first()
     if not api_key:
         raise HTTPException(status_code=401, detail="Unauthorized")
+    if api_key.scope not in {"full", "runner"}:
+        raise HTTPException(status_code=403, detail="Unsupported credential scope")
     api_key.last_used_at = datetime.now(timezone.utc)
     db.commit()
     user = db.query(User).filter(User.github_id == api_key.github_id).first()
@@ -236,7 +240,7 @@ def require_full_scope(
     current_user: dict[str, str] = Depends(get_current_user),
 ) -> dict[str, str]:
     """Dependency that blocks runner-scoped API keys from non-runner endpoints."""
-    if current_user.get("scope") == "runner":
+    if current_user.get("scope") != "full":
         raise HTTPException(
             status_code=403,
             detail="This endpoint requires a full-access API key (scope=full)",
