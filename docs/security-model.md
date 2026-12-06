@@ -154,11 +154,3 @@ because that is a deliberate operator action with an incident behind it. The
   execution of every scanner. See the distribution’s [managed setup](https://github.com/VardrSec/VardrSec/blob/main/docs/local-managed-setup.md)
   and [support limits](https://github.com/VardrSec/VardrSec/blob/main/docs/limitations.md)
   for installed-platform, network and release boundaries.
-
-## Test coverage required
-
-Every control above needs a test that fails when the control is removed.
-`test_policy.py` covers the decision logic for all nine reason codes and the
-scope-matching rules; `test_execution_policy.py` covers the wiring — that
-legacy findings surface as warnings at job creation and claim, that a warned job is
-still queued, that warnings are not audited, and that stop-work still refuses.
