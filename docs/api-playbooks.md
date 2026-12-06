@@ -4,8 +4,8 @@ For authenticated callers, add reviewed [identity preflight](identity-preflight.
 checks before running a case. A passed session check establishes matching principal
 metadata at that moment; the resource still needs its own legitimate allow baseline.
 
-Edition 1, 2026-10-11. Original Vardr guidance, tested against the controlled
-fixtures in [integration acceptance](../scripts/integration/README.md).
+Edition 1, 2026-10-11. The workflows are exercised by the controlled
+[local integration tests](../scripts/integration/README.md).
 These are operator runbooks; reading them queues nothing and grants no access.
 The original version 1.0 definitions live in `backend/api_playbooks.json`, served
 on demand to the case builder and Runner MCP (`list_api_playbooks`,
@@ -126,5 +126,5 @@ because a tool ran; citing the wrong run's evidence; mixing a draft write-up wit
 a client deliverable; omitting unknown/untested operations from limitations.
 
 **Manual remainder:** business impact, final report review and deciding what to
-hand to the client. The acceptance harness simulates those operator decisions
-on synthetic data; it does not automate professional sign-off.
+hand to the client. The integration tests simulate those decisions on synthetic
+data; professional sign-off remains an operator responsibility.

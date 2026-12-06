@@ -5,7 +5,7 @@ import nextTs from "eslint-config-next/typescript";
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
-  // Bounded legacy migration; see docs/frontend-effect-migration.md.
+  // Restrict the legacy effect-rule exceptions to the listed files.
   {
     files: [
       "app/components/DashboardSection.tsx",
