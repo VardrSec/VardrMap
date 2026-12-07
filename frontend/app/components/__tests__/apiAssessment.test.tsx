@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 jest.mock("react-markdown", () => ({ __esModule: true, default: ({ children }: { children: string }) => children }));
 jest.mock("remark-gfm", () => ({ __esModule: true, default: () => {} }));
-import { renderWithApp } from "../../../test-utils/renderWithApp";
+import { renderWithApp, type Route } from "../../../test-utils/renderWithApp";
 import type { Engagement, ScanJobUI } from "../../types";
 import ApiPlaybookGuide from "../ApiPlaybookGuide";
 import AssessmentBadge from "../jobs/AssessmentBadge";
@@ -73,10 +73,22 @@ it("viewers can read evidence but cannot link it", async () => {
   expect(screen.queryByRole("button", { name: "Link evidence to a finding" })).not.toBeInTheDocument();
 });
 
-it("an unavailable evidence read is not presented as an empty result", async () => {
-  renderWithApp(<GateAssessmentPanel engagementId="eng" job={job} />, { routes: { [evidencePath]: { ok: false, status: 503, body: { detail: "Evidence unavailable" } } } });
+it("recovers a failed evidence read with only a scoped GET and rejects another job's evidence", async () => {
+  const routes: Record<string, Route> = { [evidencePath]: { ok: false, status: 503, body: { detail: "Evidence unavailable" } } };
+  const { authFetch } = renderWithApp(<GateAssessmentPanel engagementId="eng" job={job} />, { routes });
   await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Evidence unavailable"));
   expect(screen.queryByText("No execution evidence recorded for this job.")).not.toBeInTheDocument();
+  routes[evidencePath] = { ok: true, status: 200, body: { evidence: [evidence], total: 1 } };
+  const refresh = screen.getByRole("button", { name: "Refresh recorded evidence" });
+  await userEvent.click(refresh);
+  expect(await screen.findByText("Owner execution")).toBeVisible();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  routes[evidencePath].body = { evidence: [{ ...evidence, job_id: "other" }], total: 1 };
+  await userEvent.click(refresh);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Evidence did not match the selected job.");
+  expect(screen.queryByText("Owner execution")).not.toBeInTheDocument();
+  expect(authFetch.mock.calls).toHaveLength(3);
+  expect(authFetch.mock.calls.every(([path, init]) => path === evidencePath && (init?.method ?? "GET") === "GET")).toBe(true);
 });
 
 it("historical completion without an assessment stays unrecorded", () => {

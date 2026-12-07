@@ -349,15 +349,25 @@ export default function JobsSection({
       });
       if (!res.ok) {
         const err = await res.json().catch(() => null) as { detail?: string } | null;
-        flash(`Failed to cancel job${err?.detail ? `: ${err.detail}` : "."}`);
+        flash(res.status >= 500 || res.status === 408
+          ? "Cancellation outcome unknown for this job."
+          : `Failed to cancel job${err?.detail ? `: ${err.detail}` : "."}`);
         return;
       }
-      const updated: ScanJob = await res.json();
+      const updated: ScanJob & { execution_state?: string } = await res.json();
+      if (updated.id !== id) {
+        flash("Cancellation outcome unknown for this job.");
+        return;
+      }
       setJobs((p) => p.map((j) => (j.id === id ? mapToUI(updated) : j)));
-      flash(updated.status === "failed"
-        ? "Job cancelled."
-        : "Cancellation requested; waiting for Runner confirmation.");
-    } catch { flash("Failed to cancel job."); }
+      if (updated.status === "running" && updated.execution_state === "cancel_requested") {
+        flash("Stop requested. Awaiting Runner confirmation.");
+      } else if (updated.status === "failed") {
+        flash("Map reports the job as failed. Runner termination is unconfirmed.");
+      } else {
+        flash("Cancellation outcome unknown for this job.");
+      }
+    } catch { flash("Cancellation outcome unknown for this job."); }
   }
 
   async function retry(id: string) {
