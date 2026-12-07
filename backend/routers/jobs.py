@@ -849,7 +849,7 @@ def update_job(
             if execution.state == "active":
                 execution.state = "cancel_requested"
                 db.commit()
-            return {**serialize_job(job, omit_config=current_user.get("scope") == "runner"), "warnings": [], "execution_state": execution.state}
+            return {**serialize_job(job, omit_config=current_user.get("scope") == "runner"), "warnings": [], "execution_state": control.observed_state(execution)}
         raise HTTPException(409, "controlled execution requires owned finalization")
 
     if body.status == job.status and body.status != "running":
@@ -1036,9 +1036,7 @@ def execution_status(job_id: str, current_user: dict = Depends(get_current_user)
     execution = db.query(JobExecution).filter_by(job_id=job_id).first()
     if not execution:
         raise HTTPException(404)
-    state = execution.state
-    if state == "active" and execution.expires_at <= control.now():
-        state = "uncertain"
+    state = control.observed_state(execution)
     receipt = {**control.binding(execution), "state": state, "status": job.status,
                "termination_confirmed": execution.state == "cancelled"}
     if (job.authorization_contract_required and job.managed_approval_id
@@ -1099,7 +1097,7 @@ def finish_execution(job_id: str, body: control.FinishControl, request: Request,
     _writable_engagement(job, current_user, db)
     if job.authorization_contract_required or job.managed_approval_id:
         raise HTTPException(409, "managed finalization unsupported by legacy adapter")
-    if execution.state in {"completed", "failed", "cancelled"}:
+    if execution.state in control.TERMINAL_STATES:
         if execution.state != body.outcome:
             raise HTTPException(409, "execution already finalized")
         return {"state": execution.state}
@@ -1186,10 +1184,13 @@ def delete_job(
     if not job:
         raise HTTPException(status_code=404)
     job = control.lock_job(db, job_id, current_user)
-    reservation = db.query(JobExecution).filter_by(job_id=job_id, capacity_reserved=True).first()
-    if reservation is not None:
-        raise HTTPException(409, "unresolved execution capacity cannot be deleted")
     _writable_engagement(job, current_user, db)
+    execution = db.get(JobExecution, job_id)
+    if execution is not None:
+        if execution.capacity_reserved:
+            raise HTTPException(409, "unresolved execution capacity cannot be deleted")
+        if execution.state not in control.TERMINAL_STATES:
+            raise HTTPException(409, "execution must reach a confirmed terminal state before deletion")
     log_action(db, current_user["github_id"], "delete", "scan_job", job_id, job.program_id)
     db.delete(job)
     db.commit()
