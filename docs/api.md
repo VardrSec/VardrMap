@@ -304,7 +304,10 @@ Generate a new API key. The plaintext token is returned **once** in this respons
 ### `DELETE /auth/apikeys/{key_id}`
 Revoke an API key. Returns 404 if the key does not belong to the current user.
 Revoking installation contact retains its binding and disables the credential even
-when the host is offline.
+when the host is offline. In Full, open Settings → Connect Runner, select the
+installation by its binding, and confirm **Revoke installation contact**. Refresh
+installation status to see the server’s current record. Contact times indicate
+when the host last reported. Local credential removal requires the host.
 
 ### `POST /auth/apikeys/contact`
 
@@ -320,6 +323,32 @@ a new ID and a fresh verifier.
 
 The authenticated local owner can look up the exact installation key and its
 revocation state for recovery.
+
+### `POST /auth/apikeys/contact/{key_id}/operations/{action}`
+
+The local owner requests `rotate` for an active credential or `reconnect` or `cleanup` for a
+revoked credential. Settings offers **Continue on installation host**. Open it
+on the enrolled computer and sign in locally. The link carries the operation ID.
+Requests expire after 15 minutes before activation. Refresh Settings to resume
+cleanup after activation. Execution permissions are separate.
+
+### `GET /auth/apikeys/contact-operations/{operation}` and `POST /auth/apikeys/contact-operations/{operation}/{step}`
+
+The authenticated host helper reads the operation and checks its owner and
+binding. The `stage`, `activate`, and `finish` steps require owner authentication
+and proof of protected credential custody. Activation retires the predecessor
+atomically. The final step confirms removal of its local protected entry.
+
+### `POST /auth/apikeys/contact-operations/{operation}/removed`
+
+After local removal the freshly authenticated owner helper acknowledges the exact
+revoked key ID and installation binding. The public installation record remains
+available for a later reconnect.
+
+### `DELETE /auth/apikeys/contact/{binding}/{key_id}`
+
+The local owner can revoke the current credential and cancel any pending
+replacement by installation binding and exact key ID, including while the host is offline.
 
 ### `GET /installation/contact` and `POST /installation/contact`
 
