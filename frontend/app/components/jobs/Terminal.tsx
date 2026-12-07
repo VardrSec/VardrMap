@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { JobEvent, ScanJobUI, LogLine } from "../../types";
-import { useAppContext } from "../../context/AppContext";
+import { SessionExpiredError, useAppContext } from "../../context/AppContext";
 import { TOOLS, fmtClock, fmtDur } from "./mockData";
 
 const LINE_COLOR: Record<string, string> = {
@@ -67,6 +67,7 @@ function ExecutionStatus({ jobId }: { jobId: string }) {
 
   async function check() {
     setChecking(true);
+    setObservation(null);
     let text = "Execution status unavailable.";
     let attemptId: string | null = null;
     let installations: string[] = [];
@@ -74,6 +75,7 @@ function ExecutionStatus({ jobId }: { jobId: string }) {
     try {
       const res = await authFetch(`/jobs/${jobId}/execution`, { cache: "no-store" });
       if (res.ok) {
+        text = "Execution status unavailable. Map returned an invalid receipt.";
         const receipt = await res.json();
         if (receipt?.job_id === jobId && typeof receipt.termination_confirmed === "boolean"
             && receipt.termination_confirmed === (receipt.state === "cancelled")) {
@@ -97,10 +99,20 @@ function ExecutionStatus({ jobId }: { jobId: string }) {
             }
           }
         }
+      } else if (res.status === 403) {
+        text = "Access to the execution receipt was denied.";
       } else if (res.status === 404) {
         text = "No execution receipt available for this job.";
+      } else {
+        text = `Map could not provide the execution receipt (HTTP ${res.status}).`;
       }
-    } catch { /* The receipt may be unreachable. */ }
+    } catch (error) {
+      if (error instanceof SessionExpiredError) {
+        text = "Sign in again to check execution status.";
+      } else if (error instanceof TypeError) {
+        text = "Could not reach Map to check execution status.";
+      }
+    }
     setObservation({ text, attemptId, installations, held, checkedAt: new Date().toLocaleString() });
     setChecking(false);
   }
