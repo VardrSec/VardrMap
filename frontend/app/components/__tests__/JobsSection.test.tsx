@@ -96,6 +96,29 @@ describe("JobsSection", () => {
     localStorage.removeItem("vardrmap:jobs:prefs");
   });
 
+  it("offers only an installation-bound unsigned review for the selected pending managed job", async () => {
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+    const id = "e27e983a-4bb4-45b5-9df2-e4a22d115a33";
+    const eng = "7ebecb1d-3b94-4c56-8076-106f010481d0";
+    const binding = "a".repeat(64);
+    try {
+      const job = { ...NEW_JOB, id, program_id: eng, tool_type: "vardrgate_api_test",
+        authorization_contract_required: true, local_review_installations: [binding, "invalid"] };
+      const { authFetch } = renderWithApp(<JobsSection engagementId={eng} />, { routes: {
+        ...BASE_ROUTES, [`GET /engagements/${eng}/jobs`]: { body: { jobs: [job] } },
+      } });
+      await userEvent.click(await screen.findByRole("row", { name: /gate|api assessment/i }));
+      const links = screen.getAllByRole("link", { name: /Open unsigned review/ });
+      expect(links).toHaveLength(1);
+      expect(links[0]).toHaveAttribute("href", `vardrsec-contact-${binding}:review/${eng}/${id}`);
+      expect(authFetch.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
+    } finally {
+      env.restore();
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
+  });
+
   it("reads the selected job receipt and requires Runner confirmation before reporting termination", async () => {
     localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
     const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });

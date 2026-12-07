@@ -1,6 +1,6 @@
 """Local cookies preserve existing tenant checks, and never bypass CSRF/revocation."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import secrets
@@ -18,6 +18,8 @@ from db import Base, get_db
 from main import app
 from models import (
     ApiKey,
+    Engagement,
+    ScanJob,
     LocalBootstrap,
     LocalCredential,
     LocalSession,
@@ -71,6 +73,49 @@ def csrf_headers(client):
     result = client.get("/auth/local/session")
     assert result.status_code == 200
     return {"Origin": ORIGIN, "X-CSRF-Token": result.json()["csrfToken"]}
+
+
+def test_unsigned_review_bindings_require_an_eligible_job_and_local_owner(local_setup, monkeypatch):
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    assert login(client).status_code == 200
+    binding = "c" * 64
+    engagement, selected, other = [str(uuid.uuid4()) for _ in range(3)]
+    with sessions() as db:
+        db.add(User(github_id="other-owner", username="other-owner"))
+        db.add(Engagement(id=engagement, owner_github_id=owner, name="Unsigned review"))
+        db.commit()
+        for job_id, principal in ((selected, owner), (other, "other-owner")):
+            db.add(ScanJob(id=job_id, program_id=engagement, owner_github_id=principal,
+                           tool_type="vardrgate_api_test", target_source="scope",
+                           authorization_contract_required=True, config={}, status="pending"))
+        contact = ApiKey(github_id=owner, scope="contact", key_hash="c"*64, installation_binding=binding)
+        db.add(contact)
+        db.commit()
+
+        def jobs():
+            response = client.get(f"/engagements/{engagement}/jobs")
+            assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+            return {row["id"]: row for row in response.json()["jobs"]}
+
+        disabled = jobs()[selected]
+        assert disabled["managed_review_disabled"] and disabled["local_review_installations"] == []
+        monkeypatch.setattr(app.state, "managed_worker_enabled", True, raising=False)
+        rows = jobs()
+        assert rows[selected]["local_review_installations"] == [binding]
+        assert "local_review_installations" not in rows[other]
+        contact.revoked_at = datetime.now(timezone.utc)
+        db.commit()
+        assert jobs()[selected]["local_review_installations"] == []
+        job = db.get(ScanJob, selected)
+        for field, value in (("status", "running"), ("tool_type", "httpx"),
+                             ("authorization_contract_required", False), ("managed_approval_id", "existing")):
+            prior = getattr(job, field)
+            setattr(job, field, value)
+            db.commit()
+            assert "local_review_installations" not in jobs()[selected]
+            setattr(job, field, prior)
+        db.rollback()
 
 
 def test_contact_registration_resume_contact_and_offline_revocation(local_setup):

@@ -233,6 +233,8 @@ export type JobAssessment = {
 };
 
 export type ScanJob = {
+  local_review_installations?: string[];
+  managed_review_disabled?: boolean;
   authorization_contract_required?: boolean;
   id: string; program_id: string; tool_type: string; target_source: string;
   config: Record<string, unknown>; status: string;
@@ -269,6 +271,7 @@ export type ToolDef = {
 };
 
 export type ScanJobUI = {
+  localReview?: { engagementId: string; installations: string[]; disabled: boolean };
   requiresManagedAuthorization?: boolean;
   id: string;
   tool: string;

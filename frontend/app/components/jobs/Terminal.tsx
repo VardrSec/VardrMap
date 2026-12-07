@@ -214,6 +214,7 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onDe
   }
 
   const tool = TOOLS[job.tool];
+  const localReview = job.localReview;
   const statusColor =
     job.status === "running" ? accent :
     job.status === "done"    ? "#a6e3a1" :
@@ -246,6 +247,20 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onDe
           </svg>
         </button>
       </div>
+      {process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full" && job.status === "pending"
+        && job.tool === "vardrgate_api_test" && job.requiresManagedAuthorization && localReview
+        && RECEIPT_UUID.test(job.id) && RECEIPT_UUID.test(localReview.engagementId) && (
+        <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
+          <p>Pending managed request. An unsigned local review must precede approval.</p>
+          {localReview.disabled && <p>Managed review is disabled on this Map installation.</p>}
+          {!localReview.disabled && localReview.installations.length === 0 && <p>No active installation contact is recorded for this account.</p>}
+          {!localReview.disabled && localReview.installations.filter(binding => typeof binding === "string" && /^[0-9a-f]{64}$/.test(binding))
+            .map(binding => <a key={binding} className="block underline"
+              href={`vardrsec-contact-${binding}:review/${localReview.engagementId}/${job.id}`}>
+              Open unsigned review on installation {binding.slice(0, 12)}
+            </a>)}
+        </div>
+      )}
       <ExecutionStatus key={job.id} jobId={job.id} />
 
       {/* progress strip */}
