@@ -16,6 +16,16 @@ class SelectionTests(unittest.TestCase):
     def test_docs_do_not_build_or_test_applications(self):
         self.assertEqual(self.enabled(["README.md", "CHANGELOG.md", "docs/api.md"]), set())
 
+    def test_policy_and_phase_four_settings_changes(self):
+        policy = [".github/dependabot.yml", ".gitleaks.toml", ".gitleaksignore", "DCO.txt", ".gitignore"]
+        self.assertFalse(self.enabled(policy))
+        settings = ["frontend/app/components/SettingsSection.tsx",
+                    "frontend/app/components/__tests__/SettingsSection.test.tsx"]
+        self.assertEqual(self.enabled(policy + settings), {"frontend", "browser", "frontend_image"})
+        enrollment = settings + ["backend/local_accounts.py", "backend/migrations/versions/0043_installation_contact.py"]
+        self.assertEqual(self.enabled(enrollment + policy), set(FLAGS) - {"burp"})
+        self.assertEqual(self.enabled([]), set(FLAGS))
+
     def test_backend_change_runs_database_and_browser_coverage(self):
         self.assertEqual(
             self.enabled(["backend/local_auth.py"]),

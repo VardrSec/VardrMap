@@ -25,10 +25,13 @@ BACKEND_NON_IMAGE = {
 
 def select(paths: list[str] | None) -> dict[str, bool]:
     # An unavailable comparison or an unknown input must never hide a check.
-    if paths is None:
+    if not paths:
         return dict.fromkeys(FLAGS, True)
     selected = dict.fromkeys(FLAGS, False)
     for path in paths:
+        # Root policy is outside both Docker contexts. Secret scanning runs unconditionally.
+        if path in {".github/dependabot.yml", ".gitleaks.toml", ".gitleaksignore", "DCO.txt", ".gitignore"}:
+            continue
         if path in DOC_FILES or (path.startswith("docs/") and path.endswith(".md")):
             continue
         if path == ".github/workflows/ci.yml":
