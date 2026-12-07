@@ -121,7 +121,7 @@ approval or a worker):
 | `POST /jobs/{job_id}/claim` | Optional `{runner_id: UUID, origin: exact Map URL}` body requires API-key authentication and returns one `execution_control` capability with a ten-second lease. Omitting the body keeps the legacy response/path. |
 | `POST /jobs/{job_id}/control` | `{runner_id, origin, token}` must match the job, authenticated key and claim. Returns `action: continue/cancel` and `lease_seconds`. Expired attempts never renew. |
 | `POST /jobs/{job_id}/execution-finish` | Same bindings plus `outcome: completed/failed/cancelled/uncertain`. A cancellation request or expired lease refuses completed. Uncertain retains running status; cancelled requires the owning Runner's stopped acknowledgement. |
-| `GET /jobs/{job_id}/execution` | Scoped read of control state and acknowledgement; expiry is reported as uncertain, without pretending the process is stopped. No capability is returned. |
+| `GET /jobs/{job_id}/execution` | In Jobs, select a job and choose **Check execution status** to read its latest control state and acknowledgement. The execution owner may also see the retained `managed_attempt_id` when the claim matches its approval and enrollment. In Full, **Check local evidence** opens the selected installation's helper. It verifies the owner and attempt with Map, closes the session, and asks for local confirmation before matching and exporting a terminal journal record. Lease expiry is reported as uncertain, without pretending the process is stopped. No capability is returned. |
 
 For controlled running jobs, legacy `PATCH /jobs/{job_id}` with failed requests
 sticky cancellation from a full-access writer; it returns running until confirmed.

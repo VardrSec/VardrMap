@@ -14,6 +14,7 @@ import assessments
 import enforcement
 import execution_control as control
 import managed_authority
+from managed_wire import digest as managed_digest
 import concurrency_budget
 import target_budget
 import duration_budget
@@ -31,12 +32,16 @@ from deps import (
 )
 from limiter import limiter
 from models import (
+    ApiKey,
     AuthorizationTestCase,
     Engagement,
     Evidence,
     JobEvent,
     JobExecution,
     JobResultReceipt,
+    ManagedApproval,
+    ManagedContract,
+    ManagedEnrollment,
     ReconItem,
     ScanItem,
     ScanJob,
@@ -1034,8 +1039,35 @@ def execution_status(job_id: str, current_user: dict = Depends(get_current_user)
     state = execution.state
     if state == "active" and execution.expires_at <= control.now():
         state = "uncertain"
-    return {**control.binding(execution), "state": state, "status": job.status,
-            "termination_confirmed": execution.state == "cancelled"}
+    receipt = {**control.binding(execution), "state": state, "status": job.status,
+               "termination_confirmed": execution.state == "cancelled"}
+    if (job.authorization_contract_required and job.managed_approval_id
+            and current_user.get("scope") == "full" and current_user["github_id"] == execution.owner):
+        # Read the retained claim, including after enrollment revocation. This
+        # identifier can correlate evidence but cannot authorize another attempt.
+        attempt_id = (db.query(ManagedContract.attempt_id)
+            .join(ManagedApproval, ManagedApproval.id == ManagedContract.approval_record_id)
+            .join(ManagedEnrollment, ManagedEnrollment.id == ManagedApproval.enrollment_id)
+            .filter(ManagedContract.job_id == job.id, ManagedApproval.id == job.managed_approval_id,
+                    ManagedApproval.job_id == job.id, ManagedApproval.engagement_id == job.program_id,
+                    ManagedApproval.owner == execution.owner, ManagedEnrollment.owner == execution.owner,
+                    ManagedEnrollment.runner_id == execution.runner_id, ManagedEnrollment.origin == execution.origin,
+                    ManagedEnrollment.principal_hash == execution.principal_hash)
+            .scalar())
+        if attempt_id and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", attempt_id):
+            receipt["managed_attempt_id"] = attempt_id
+            contacts = db.query(ApiKey.installation_binding).filter(
+                ApiKey.github_id == execution.owner, ApiKey.scope == "contact", ApiKey.revoked_at.is_(None),
+                ApiKey.installation_binding.isnot(None),
+            ).distinct().order_by(ApiKey.installation_binding).all()
+            installations = [binding for (binding,) in contacts if re.fullmatch(r"[0-9a-f]{64}", binding)]
+            if installations:
+                receipt["journal_recovery"] = {
+                    "installations": installations, "engagement_id": job.program_id,
+                    "association_sha256": managed_digest({"origin": execution.origin, "runner_id": execution.runner_id,
+                                                         "principal_sha256": execution.principal_hash}),
+                }
+    return receipt
 
 
 @router.post("/jobs/{job_id}/control")
