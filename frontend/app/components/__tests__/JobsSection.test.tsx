@@ -75,7 +75,8 @@ describe("JobsSection", () => {
     localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
     const running = { ...NEW_JOB, status: "running" };
     const path = "/jobs/job-1/execution";
-    const receipt = { job_id: running.id, state: "cancel_requested", termination_confirmed: false };
+    const attempt = "f124ebdc-38ea-452b-a231-59e43d739d48";
+    const receipt = { job_id: running.id, state: "cancel_requested", termination_confirmed: false, managed_attempt_id: attempt };
     const routes = {
       ...BASE_ROUTES,
       [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [running] } },
@@ -86,12 +87,16 @@ describe("JobsSection", () => {
     const check = await screen.findByRole("button", { name: "Check execution status" });
     await userEvent.click(check);
     expect(await screen.findByText(/Stop requested\. Awaiting Runner confirmation/)).toBeInTheDocument();
+    expect(screen.getByText(attempt)).toBeVisible();
     Object.assign(receipt, { state: "cancelled", termination_confirmed: true, job_id: "different-job" });
     await userEvent.click(check);
     expect(await screen.findByText(/Execution status unavailable/)).toBeInTheDocument();
+    expect(screen.queryByText(attempt)).not.toBeInTheDocument();
     receipt.job_id = running.id;
+    receipt.managed_attempt_id = "malformed";
     await userEvent.click(check);
     expect(await screen.findByText(/Runner confirmed termination/)).toBeInTheDocument();
+    expect(screen.queryByText("malformed")).not.toBeInTheDocument();
     expect(authFetch).toHaveBeenCalledWith(path, { cache: "no-store" });
     expect(authFetch.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
     localStorage.removeItem("vardrmap:jobs:prefs");

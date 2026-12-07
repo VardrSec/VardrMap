@@ -61,11 +61,12 @@ function ToolGlyph({ tool, color }: { tool: string; color: string }) {
 function ExecutionStatus({ jobId }: { jobId: string }) {
   const { authFetch } = useAppContext();
   const [checking, setChecking] = useState(false);
-  const [observation, setObservation] = useState<{ text: string; checkedAt: string } | null>(null);
+  const [observation, setObservation] = useState<{ text: string; checkedAt: string; attemptId: string | null } | null>(null);
 
   async function check() {
     setChecking(true);
     let text = "Execution status unavailable.";
+    let attemptId: string | null = null;
     try {
       const res = await authFetch(`/jobs/${jobId}/execution`, { cache: "no-store" });
       if (res.ok) {
@@ -79,13 +80,18 @@ function ExecutionStatus({ jobId }: { jobId: string }) {
             case "uncertain": text = "Execution outcome uncertain."; break;
             case "completed": text = "Runner reported completion."; break;
             case "failed": text = "Runner reported failure."; break;
+            default: throw new Error("Unrecognized execution receipt");
+          }
+          if (typeof receipt.managed_attempt_id === "string"
+              && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(receipt.managed_attempt_id)) {
+            attemptId = receipt.managed_attempt_id;
           }
         }
       } else if (res.status === 404) {
         text = "No execution receipt available for this job.";
       }
     } catch { /* The receipt may be unreachable. */ }
-    setObservation({ text, checkedAt: new Date().toLocaleString() });
+    setObservation({ text, attemptId, checkedAt: new Date().toLocaleString() });
     setChecking(false);
   }
 
@@ -94,7 +100,9 @@ function ExecutionStatus({ jobId }: { jobId: string }) {
       <button className="underline" disabled={checking} onClick={check}>
         {checking ? "Checking execution status…" : "Check execution status"}
       </button>
-      {observation && <p role="status">{observation.text} Checked {observation.checkedAt}.</p>}
+      {observation && <p role="status">{observation.text} Checked {observation.checkedAt}.
+        {observation.attemptId && <span className="block break-all">Managed attempt <code>{observation.attemptId}</code></span>}
+      </p>}
     </div>
   );
 }

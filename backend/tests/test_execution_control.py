@@ -8,7 +8,7 @@ import pytest
 
 from tests.conftest import _SessionLocal
 from execution_control import now
-from models import ApiKey, JobExecution, ScanJob
+from models import ApiKey, EngagementMember, JobExecution, ManagedApproval, ManagedContract, ManagedEnrollment, ScanJob
 
 
 @pytest.fixture
@@ -247,3 +247,50 @@ def test_control_capability_not_reflected_in_validation_error(
         assert response.status_code == 422
         assert payload["token"] not in response.text
         assert response.headers["cache-control"] == "no-store"
+
+
+def test_read_retained_managed_attempt(client, program_id, auth_headers, other_headers, runner_headers):
+    job_id, _ = claimed(client, program_id, auth_headers, runner_headers)
+    url = f"/jobs/{job_id}/execution"
+    ordinary = client.get(url, headers=auth_headers).json()
+    assert "managed_attempt_id" not in ordinary
+    with _SessionLocal() as db:
+        job = db.get(ScanJob, job_id)
+        execution = db.get(JobExecution, job_id)
+        attempt = str(uuid.uuid4())
+        enrollment = ManagedEnrollment(
+            id=str(uuid.uuid4()), api_key_id="retired", owner=execution.owner, runner_id=execution.runner_id,
+            origin=execution.origin, principal_hash=execution.principal_hash, revision=1, revoked=True,
+        )
+        approval = ManagedApproval(
+            id=str(uuid.uuid4()), issuer="fixture", approval_id=str(uuid.uuid4()), job_id=job_id,
+            engagement_id=program_id, enrollment_id=enrollment.id, authorization_id="retired",
+            revision=1, owner=execution.owner, envelope={}, plan={}, context={}, authority_snapshot={},
+            issued=1, revoked=True,
+        )
+        contract = ManagedContract(id=str(uuid.uuid4()), approval_record_id=approval.id, job_id=job_id,
+                                   ordinal=1, attempt_id=attempt, fence=1, consumed=True, envelope={})
+        db.add_all([enrollment, approval, contract])
+        job.authorization_contract_required = True
+        job.managed_approval_id = approval.id
+        db.commit()
+        response = client.get(url, headers=auth_headers)
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {**ordinary, "managed_attempt_id": attempt}
+        assert client.get(url, headers=other_headers).status_code == 404
+        assert client.get(url, headers=runner_headers).json() == ordinary
+        db.add(EngagementMember(program_id=program_id, owner_github_id=execution.owner,
+                                member_github_id="gh_user2"))
+        db.commit()
+        assert client.get(url, headers=other_headers).json() == ordinary
+
+        for row, field in ((approval, "engagement_id"), (enrollment, "principal_hash"),
+                           (enrollment, "runner_id"), (approval, "owner"), (contract, "attempt_id")):
+            original = getattr(row, field)
+            setattr(row, field, "mismatch")
+            db.commit()
+            assert client.get(url, headers=auth_headers).json() == ordinary
+            setattr(row, field, original)
+            db.commit()
+        db.refresh(contract)
+        assert contract.consumed and approval.issued == 1 and execution.state == ordinary["state"]
