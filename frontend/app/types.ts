@@ -232,7 +232,13 @@ export type JobAssessment = {
   identities: { identity_id: string; expected_decision: string; observed_outcome: string; state: string; reason: string; reported_decision?: string; source?: string; credential_status?: string; write_verification?: string; matched_assertions?: number[]; verification?: { strategy: string; environment: string; reader_identity_id: string; reader_credential_status: string; before_statuses: number[]; after_status: number; reset_status: number } }[];
 };
 
+export type ManagedApprovalObservation = {
+  state: "registered" | "revoked" | "expired" | "upcoming" | "issued" | "consumed" | "unavailable";
+  observed_at: string;
+};
+
 export type ScanJob = {
+  managed_approval?: ManagedApprovalObservation;
   local_review_installations?: string[];
   managed_review_disabled?: boolean;
   authorization_contract_required?: boolean;
@@ -273,6 +279,7 @@ export type ToolDef = {
 export type ScanJobUI = {
   localReview?: { engagementId: string; installations: string[]; disabled: boolean };
   requiresManagedAuthorization?: boolean;
+  managedApproval?: ManagedApprovalObservation;
   id: string;
   tool: string;
   source: string;

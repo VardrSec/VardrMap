@@ -20,6 +20,9 @@ from models import (
     ApiKey,
     Engagement,
     ScanJob,
+    ManagedApproval,
+    ManagedContract,
+    JobExecution,
     LocalBootstrap,
     LocalCredential,
     LocalSession,
@@ -75,6 +78,76 @@ def csrf_headers(client):
     return {"Origin": ORIGIN, "X-CSRF-Token": result.json()["csrfToken"]}
 
 
+def test_pending_job_observes_only_its_owners_exact_retained_approval(local_setup):
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    assert login(client).status_code == 200
+    engagement, job_id = str(uuid.uuid4()), str(uuid.uuid4())
+    times = {"not_before": "2000-01-01T00:00:00Z", "testing_start": "2000-01-01T00:00:00Z",
+             "expires_at": "2099-01-01T00:00:00Z", "testing_end": "2099-01-01T00:00:00Z"}
+    url = f"/engagements/{engagement}/jobs"
+    with sessions() as db:
+        db.add(Engagement(id=engagement, owner_github_id=owner, name="Approval observation"))
+        db.commit()
+        job = ScanJob(id=job_id, program_id=engagement, owner_github_id=owner,
+                      tool_type="vardrgate_api_test", target_source="scope", status="pending",
+                      authorization_contract_required=True, managed_approval_id="linked")
+        db.add(job)
+        db.commit()
+
+        def item():
+            response = client.get(url)
+            assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+            return response.json()["jobs"][0]
+
+        def state():
+            result = item()
+            assert "local_review_installations" not in result
+            observation = result["managed_approval"]
+            assert set(observation) == {"state", "observed_at"}
+            assert datetime.fromisoformat(observation["observed_at"]).utcoffset() == timedelta(0)
+            return observation["state"]
+
+        assert state() == "unavailable"
+        approval = ManagedApproval(id="linked", approval_id="fixture", issuer="fixture", owner=owner,
+                                   job_id=job_id, engagement_id=engagement, enrollment_id="private",
+                                   authorization_id="fixture", revision=1, envelope={}, plan={},
+                                   context=times, authority_snapshot={}, issued=0, revoked=False)
+        db.add(approval)
+        db.commit()
+        assert state() == "registered"
+        for field, value, expected in (("owner", "different", "unavailable"), ("engagement_id", "other", "unavailable"),
+                                       ("job_id", "other", "unavailable"), ("revoked", True, "revoked"),
+                                       ("context", {**times, "testing_end": "2001-01-01T00:00:00Z"}, "expired"),
+                                       ("context", {**times, "expires_at": "2001-01-01T00:00:00Z"}, "expired"),
+                                       ("context", {**times, "not_before": "2098-01-01T00:00:00Z"}, "upcoming"),
+                                       ("context", {}, "unavailable")):
+            old = getattr(approval, field)
+            setattr(approval, field, value)
+            db.commit()
+            assert state() == expected
+            setattr(approval, field, old)
+        approval.issued = 1
+        db.commit()
+        assert state() == "unavailable"
+        contract = ManagedContract(id="contract", job_id=job_id, approval_record_id=approval.id,
+                                   ordinal=1, attempt_id="attempt", fence=1, envelope={}, consumed=False)
+        db.add(contract)
+        db.commit()
+        assert state() == "issued"
+        contract.consumed = True
+        db.commit()
+        assert state() == "consumed"
+        contract.approval_record_id = "other"
+        db.commit()
+        assert state() == "unavailable"
+        assert db.get(ManagedApproval, "linked").issued == 1 and db.get(ManagedContract, "contract").consumed
+        assert db.get(ScanJob, job_id).status == "pending" and db.query(JobExecution).count() == 0
+        job.status = "running"
+        db.commit()
+        assert "managed_approval" not in item()
+
+
 def test_unsigned_review_bindings_require_an_eligible_job_and_local_owner(local_setup, monkeypatch):
     client, sessions = local_setup
     owner = initialize(sessions)
@@ -103,7 +176,8 @@ def test_unsigned_review_bindings_require_an_eligible_job_and_local_owner(local_
         monkeypatch.setattr(app.state, "managed_worker_enabled", True, raising=False)
         rows = jobs()
         assert rows[selected]["local_review_installations"] == [binding]
-        assert "local_review_installations" not in rows[other]
+        assert "local_review_installations" not in rows[other] and "managed_approval" not in rows[other]
+        assert "managed_approval" not in rows[selected]
         contact.revoked_at = datetime.now(timezone.utc)
         db.commit()
         assert jobs()[selected]["local_review_installations"] == []
