@@ -58,6 +58,7 @@ function mapToUI(job: ScanJob): ScanJobUI {
     source:    job.target_source,
     config:    job.config,
     assessment: job.assessment,
+    requiresManagedAuthorization: job.authorization_contract_required === true,
     status:    job.status as ScanJobUI["status"],
     targets:   0,
     progress,
@@ -380,6 +381,7 @@ export default function JobsSection({
           tool_type:     original.tool,
           target_source: original.source,
           config:        original.config,
+          ...(original.requiresManagedAuthorization ? { authorization_contract_required: true } : {}),
         }),
       });
       if (!res.ok) {
@@ -391,7 +393,7 @@ export default function JobsSection({
       const ui = mapToUI(created);
       setJobs((p) => [ui, ...p]);
       setActiveId(ui.id);
-      flash("Job re-queued.");
+      flash(original.requiresManagedAuthorization ? "New managed job queued. A fresh approval is required." : "Job re-queued.");
     } catch { flash("Failed to re-queue job."); }
   }
 

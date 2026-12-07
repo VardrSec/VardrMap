@@ -48,6 +48,29 @@ const NEW_JOB = {
 };
 
 describe("JobsSection", () => {
+  it.each([true, false])("preserves the managed authorization requirement (%s) when re-queueing", async managed => {
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const original = { ...NEW_JOB, tool_type: "vardrgate_api_test", status: "failed",
+      config: { test_case_id: "case-1" }, managed_approval_id: "old-approval", managed_attempt_id: "old-attempt",
+      ...(managed ? { authorization_contract_required: true } : {}) };
+    const path = `/engagements/${PROGRAM_ID}/jobs`;
+    const { authFetch } = renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { routes: {
+      ...BASE_ROUTES, [`GET ${path}`]: { body: { jobs: [original] } },
+      [`POST ${path}`]: { body: { ...original, id: "new-job", status: "pending" } },
+    } });
+    await userEvent.click(await screen.findByRole("row", { name: /api assessment|vardrgate/i }));
+    await userEvent.click(await screen.findByRole("button", { name: managed ? "Queue for fresh approval" : "re-queue" }));
+    expect(await screen.findByText(managed ? "New managed job queued. A fresh approval is required." : "Job re-queued.")).toBeVisible();
+    const writes = authFetch.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(writes).toHaveLength(1);
+    expect(writes[0][0]).toBe(path);
+    expect(JSON.parse(writes[0][1]?.body as string)).toEqual({
+      tool_type: original.tool_type, target_source: original.target_source, config: original.config,
+      ...(managed ? { authorization_contract_required: true } : {}),
+    });
+    localStorage.removeItem("vardrmap:jobs:prefs");
+  });
+
   it.each([
     ["running", "cancel_requested", "Stop requested. Awaiting Runner confirmation."],
     ["running", "uncertain", "Cancellation outcome unknown for this job."],
