@@ -705,6 +705,11 @@ class ApiKey(Base):
     # "full" = unrestricted; "runner" = jobs/imports/heartbeat only
     scope = Column(String(20), nullable=False, default="full")
     installation_binding = Column(String(64), nullable=True, unique=True)
+    contact_operation = Column(String(36), unique=True)
+    contact_action = Column(String(12))
+    contact_stage = Column(String(12))
+    contact_expires = Column(DateTime)
+    contact_verifier = Column(String(64))
     revoked_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     last_used_at = Column(DateTime, nullable=True)

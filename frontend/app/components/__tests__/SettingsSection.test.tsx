@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 // SettingsSection -> ui.tsx -> react-markdown/remark-gfm (ESM); mock so the
@@ -82,6 +82,24 @@ describe("SettingsSection workflows", () => {
     expect(screen.getByText("vardrsec finish-setup --reconnect")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Revoke" })).not.toBeInTheDocument();
     expect(screen.getByText(/Execution requires separate owner authorization/)).toBeInTheDocument();
+  });
+
+  it("revokes only the confirmed installation and shows the server's refreshed record", async () => {
+    process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION = "full";
+    const selected = { id: "second", scope: "contact", installation_binding: "b".repeat(64),
+      owner: "local:owner", label: "Bundled installation", last_used_at: "2020-01-01T00:00:00Z" };
+    const other = { ...selected, id: "first", installation_binding: "a".repeat(64) };
+    const routes: Record<string, Route> = { ...BASE_ROUTES, "GET /auth/apikeys": { body: { keys: [other, selected] } } };
+    const { authFetch } = renderWithApp(<SettingsSection />, { routes });
+    const row = (await screen.findByText("Installation bbbbbbbbbbbb")).parentElement!;
+    expect(within(row).getByText(/No contact reported in the last five minutes/)).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole("button", { name: "Revoke installation contact" }));
+    expect(authFetch.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+    routes["GET /auth/apikeys"].body = { keys: [other], revoked_contacts: [{ ...selected, revoked_at: new Date().toISOString() }] };
+    await userEvent.click(within(row).getByRole("button", { name: "Confirm revocation" }));
+    expect(await within(row).findByText("Access revoked")).toBeInTheDocument();
+    expect(authFetch).toHaveBeenCalledWith(`/auth/apikeys/contact/${selected.installation_binding}/second`, { method: "DELETE" });
+    expect(within(row).getByRole("button", { name: "Reconnect installation" })).toBeInTheDocument();
   });
 
   it("preserves the existing Runner key when replacement generation fails", async () => {

@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 import hashlib
+import hmac
 import secrets
 import uuid
 
@@ -16,6 +17,7 @@ from auth_methods import auth_methods
 from db import Base, get_db
 from main import app
 from models import (
+    ApiKey,
     LocalBootstrap,
     LocalCredential,
     LocalSession,
@@ -101,6 +103,94 @@ def test_contact_registration_resume_contact_and_offline_revocation(local_setup)
     assert client.post(path, json=replacement, headers=headers).status_code == 200
     assert client.get("/installation/contact", headers=bearer).status_code == 401
     assert client.get("/installation/contact", headers={"Authorization": "Bearer " + new_token}).json()["id"] == replacement["key_id"]
+
+
+def test_contact_rotation_activation_revocation_and_explicit_reconnect(local_setup):
+    client, sessions = local_setup
+    initialize(sessions)
+    login(client)
+    binding = "a" * 64
+    current = str(uuid.uuid4())
+    old = "vmct_" + secrets.token_urlsafe(32)
+    new = "vmct_" + secrets.token_urlsafe(32)
+    verifier = hashlib.sha256(new.encode()).hexdigest()
+    headers = csrf_headers(client)
+    assert client.post("/auth/apikeys/contact", headers=headers, json={
+        "binding": binding, "key_id": current, "verifier": hashlib.sha256(old.encode()).hexdigest(),
+    }).is_success
+
+    def begin(key, action):
+        return client.post(f"/auth/apikeys/contact/{key}/operations/{action}", headers=csrf_headers(client)).json()["id"]
+
+    def step(operation, name, key):
+        proof = hmac.digest(hashlib.sha256(key.encode()).digest(),
+                            f"{operation}:{binding}:{name}:{verifier}".encode(), "sha256").hex()
+        return client.post(f"/auth/apikeys/contact-operations/{operation}/{name}", headers=csrf_headers(client),
+                           json={"verifier": verifier, "proof": proof})
+
+    def identity(key):
+        return client.get("/installation/contact", headers={"Authorization": "Bearer " + key})
+
+    def report_candidate(operation, token):
+        return client.post("/installation/contact", headers={"X-Contact-Operation": operation,
+                           "Authorization": "Bearer " + token})
+
+    path = f"/auth/apikeys/contact/{binding}/{current}"
+    op = begin(current, "rotate")
+    assert begin(current, "rotate") == op
+    assert step(op, "stage", old).status_code == 403  # browser session precedes request
+    login(client)
+    assert step(op, "stage", new).status_code == 403
+    assert step(op, "stage", old).json()["stage"] == "staged"
+    assert identity(old).is_success and identity(new).status_code == 401
+    assert step(op, "activate", new).status_code == 409
+    assert report_candidate(str(uuid.uuid4()), new).status_code == 401
+    assert report_candidate(op, old).status_code == 401
+    with sessions() as db:
+        db.get(ApiKey, current).contact_expires = local_auth.now() - timedelta(seconds=1)
+        db.commit()
+    assert report_candidate(op, new).status_code == 401
+    assert step(op, "activate", new).status_code == 409
+    assert identity(old).is_success
+
+    expired, op = op, begin(current, "rotate")
+    assert op != expired
+    login(client)
+    assert step(op, "stage", old).is_success
+    assert report_candidate(op, new).json() == {
+        "id": op, "binding": binding, "scope": "contact", "owner": identity(old).json()["owner"]}
+    assert identity(old).is_success and identity(new).status_code == 401
+    assert report_candidate(expired, new).status_code == 401
+    assert client.delete(path, headers=csrf_headers(client)).is_success
+    assert step(op, "activate", new).status_code == 404
+    assert identity(old).status_code == identity(new).status_code == 401
+
+    cleanup = begin(current, "cleanup")
+    login(client)
+    assert client.post(f"/auth/apikeys/contact-operations/{cleanup}/removed", headers=csrf_headers(client),
+                       json={"binding": binding, "key_id": current}).is_success
+    assert client.get("/auth/apikeys").json()["revoked_contacts"][0]["host_cleanup_confirmed"]
+    op = begin(current, "reconnect")
+    login(client)
+    assert step(op, "stage", new).json()["stage"] == "staged"
+    assert step(op, "activate", old).status_code == 403
+    assert report_candidate(op, new).json()["id"] == op
+    for _ in range(2):
+        assert step(op, "activate", new).json()["key_id"] == op
+    assert client.delete(path, headers=csrf_headers(client)).status_code == 404
+    assert identity(old).status_code == 401 and identity(new).json()["id"] == op
+    assert step(op, "finish", new).json() == {"id": op, "finished": True}
+    assert client.get("/auth/apikeys").json()["keys"][0]["operation"] is None
+
+    previous, new = new, "vmct_" + secrets.token_urlsafe(32)
+    verifier = hashlib.sha256(new.encode()).hexdigest()
+    op = begin(op, "rotate")
+    login(client)
+    assert step(op, "stage", previous).is_success
+    assert report_candidate(op, new).json()["id"] == op
+    assert identity(previous).is_success
+    assert step(op, "activate", new).is_success
+    assert identity(previous).status_code == 401 and identity(new).json()["id"] == op
 
 
 def test_bootstrap_is_once_and_uses_existing_owner_membership(local_setup):

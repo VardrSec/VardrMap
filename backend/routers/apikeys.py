@@ -1,17 +1,21 @@
 import hashlib
+import hmac
 import re
 import secrets
-from datetime import datetime, timezone
-from uuid import UUID
+from datetime import datetime, timedelta, timezone
+from typing import Literal
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Header
+from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from db import get_db
 from deps import get_current_user, log_action
-from models import ApiKey, User
+from models import ApiKey, LocalSession, User
+from local_auth import COOKIE_NAME, digest
 from schemas import ApiKeyCreate
 
 router = APIRouter()
@@ -26,6 +30,158 @@ class ContactRegistration(BaseModel):
     binding: str = Field(pattern=r"^[0-9a-f]{64}$")
     verifier: str = Field(pattern=r"^[0-9a-f]{64}$")
     predecessor: UUID | None = None
+
+
+class ContactStep(BaseModel):
+    verifier: str = Field(pattern=r"^[0-9a-f]{64}$")
+    proof: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def _operation(key):
+    if not key.contact_operation:
+        return None
+    return {"id": key.contact_operation, "stage": key.contact_stage, "key_id": key.id,
+            "owner": key.github_id, "binding": key.installation_binding,
+            "action": key.contact_action, "expires_at": key.contact_expires.replace(tzinfo=timezone.utc).isoformat()}
+
+
+def _local_owner(current_user):
+    if current_user.get("auth_method") != "local":
+        raise HTTPException(403, "Sign in as the installation owner")
+    return current_user["github_id"]
+
+
+def _clear_operation():
+    return dict(contact_operation=None, contact_stage=None, contact_action=None,
+                contact_expires=None, contact_verifier=None)
+
+
+@router.post("/auth/apikeys/contact/{key_id}/operations/{action}")
+def request_contact_operation(key_id: UUID, action: Literal["rotate", "reconnect", "cleanup"],
+                              current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    owner = _local_owner(current_user)
+    rows = db.query(ApiKey).filter_by(id=str(key_id), github_id=owner, scope="contact")
+    key = rows.with_for_update().first()
+    if key is None:
+        raise HTTPException(404, "Installation unavailable")
+    now = datetime.now(timezone.utc)
+    if (action != "rotate") != (key.revoked_at is not None):
+        raise HTTPException(409, "Refresh installation status")
+    if key.contact_operation and (key.contact_stage == "activated" or key.contact_expires.replace(tzinfo=timezone.utc) > now):
+        if key.contact_action != action:
+            raise HTTPException(409, "Finish or cancel the pending contact operation first")
+        return _operation(key)
+    changed = rows.filter_by(contact_operation=key.contact_operation, revoked_at=key.revoked_at).update(
+        dict(contact_operation=str(uuid4()), contact_action=action, contact_stage="requested",
+             contact_expires=now + timedelta(minutes=15), contact_verifier=None), synchronize_session=False)
+    if changed != 1:
+        raise HTTPException(409, "Installation changed; refresh status")
+    db.commit()
+    return _operation(key)
+
+
+@router.delete("/auth/apikeys/contact/{binding}/{key_id}")
+def revoke_installation(binding: str, key_id: UUID, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    owner = _local_owner(current_user)
+    rows = db.query(ApiKey).filter_by(github_id=owner, scope="contact", installation_binding=binding, id=str(key_id))
+    # A stale confirmation must never revoke a different key.
+    if rows.update({**_clear_operation(), "revoked_at": func.coalesce(ApiKey.revoked_at, datetime.now(timezone.utc))},
+                   synchronize_session=False) != 1:
+        raise HTTPException(404, "Installation unavailable")
+    log_action(db, owner, "revoke", "installation", binding)
+    db.commit()
+    return {"revoked": True}
+
+
+@router.get("/auth/apikeys/contact-operations/{operation}")
+def get_contact_operation(operation: UUID, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    key = db.query(ApiKey).filter_by(github_id=_local_owner(current_user), scope="contact",
+                                     contact_operation=str(operation)).first()
+    if key is None:
+        raise HTTPException(404, "Contact operation unavailable")
+    return _operation(key)
+
+
+def _recent_host_sign_in(request, key, db):
+    session = db.get(LocalSession, digest(request.cookies.get(COOKIE_NAME, "")))
+    now = datetime.now(timezone.utc)
+    started = key.contact_expires.replace(tzinfo=timezone.utc) - timedelta(minutes=15)
+    if (session is None or session.user_id != key.github_id or
+            session.created_at.replace(tzinfo=timezone.utc) <= max(started, now - timedelta(minutes=15))):
+        raise HTTPException(403, "Sign in again on the installation host")
+
+
+class ContactCleanup(BaseModel):
+    binding: str = Field(pattern=r"^[0-9a-f]{64}$")
+    key_id: UUID
+
+
+@router.post("/auth/apikeys/contact-operations/{operation}/removed")
+def confirm_contact_removal(operation: UUID, payload: ContactCleanup, request: Request,
+                            current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.query(ApiKey).filter_by(github_id=_local_owner(current_user), scope="contact",
+        contact_operation=str(operation), contact_action="cleanup", id=str(payload.key_id),
+        installation_binding=payload.binding).filter(ApiKey.revoked_at.is_not(None))
+    key = rows.with_for_update().first()
+    if key is None or key.contact_expires.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc):
+        raise HTTPException(409, "Current cleanup request required")
+    _recent_host_sign_in(request, key, db)
+    if rows.update({**_clear_operation(), "contact_stage": "removed"}, synchronize_session=False) != 1:
+        raise HTTPException(409, "Contact operation changed")
+    db.commit()
+    return {"id": str(operation), "removed": True}
+
+
+@router.post("/auth/apikeys/contact-operations/{operation}/{step}")
+def advance_contact_operation(operation: UUID, step: Literal["stage", "activate", "finish"], payload: ContactStep, request: Request,
+                              current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    owner, op_id = _local_owner(current_user), str(operation)
+    rows = db.query(ApiKey).filter_by(github_id=owner, scope="contact", contact_operation=op_id)
+    key = rows.with_for_update().first()
+    if key is None:
+        raise HTTPException(404, "Contact operation unavailable")
+    _recent_host_sign_in(request, key, db)
+    if key.contact_action == "cleanup":
+        raise HTTPException(409, "This operation only removes a revoked credential")
+    # Rotation proves predecessor custody. Reconnect can follow confirmed deletion
+    # of that secret and uses fresh owner authentication with candidate proof.
+    stage = key.contact_stage
+    if stage != "activated" and key.contact_expires.replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc):
+        raise HTTPException(409, "Contact operation expired")
+    verifier = key.key_hash if step == "stage" or stage == "activated" else key.contact_verifier
+    if step == "stage" and key.contact_action == "reconnect":
+        verifier = payload.verifier
+    message = f"{op_id}:{key.installation_binding}:{step}:{payload.verifier}".encode("ascii")
+    if not verifier or not hmac.compare_digest(hmac.digest(bytes.fromhex(verifier), message, "sha256").hex(), payload.proof):
+        raise HTTPException(403, "Protected host confirmation required")
+    rows = rows.filter_by(id=key.id, contact_stage=stage, revoked_at=key.revoked_at)
+    if step == "stage" and stage in ("requested", "staged", "verified"):
+        if payload.verifier == key.key_hash or (key.contact_verifier and key.contact_verifier != payload.verifier):
+            raise HTTPException(409, "A distinct, matching replacement is required")
+        if stage == "verified":
+            return _operation(key)
+        values = dict(contact_stage="staged", contact_verifier=payload.verifier)
+    elif step == "activate" and stage == "verified" and payload.verifier == key.contact_verifier:
+        values = dict(id=op_id, key_hash=payload.verifier, contact_verifier=None, revoked_at=None,
+                      created_at=datetime.now(timezone.utc), last_used_at=None, contact_stage="activated")
+    elif step == "activate" and stage == "activated" and payload.verifier == key.key_hash:
+        return _operation(key)
+    elif step == "finish" and stage == "activated" and payload.verifier == key.key_hash:
+        values = _clear_operation()
+    else:
+        raise HTTPException(409, "Contact operation changed")
+    try:
+        if rows.update(values, synchronize_session=False) != 1:
+            raise HTTPException(409, "Contact operation changed")
+        if step == "activate":
+            log_action(db, owner, key.contact_action, "apikey", op_id)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Conflicting installation credential") from None
+    if step == "finish":
+        return {"id": op_id, "finished": True}
+    return get_contact_operation(operation, current_user, db)
 
 
 def _identity(key):
@@ -54,7 +210,7 @@ def register_contact(payload: ContactRegistration, current_user=Depends(get_curr
             ApiKey.revoked_at.is_not(None), ApiKey.key_hash != payload.verifier,
         )
         try:
-            changed = revoked.update({"id": key_id, "key_hash": payload.verifier, "revoked_at": None,
+            changed = revoked.update({**_clear_operation(), "id": key_id, "key_hash": payload.verifier, "revoked_at": None,
                                       "last_used_at": None, "created_at": datetime.now(timezone.utc)}, synchronize_session=False)
             if changed != 1:
                 raise HTTPException(409, "Reconnect requires the exact revoked predecessor and a fresh credential")
@@ -84,10 +240,13 @@ def register_contact(payload: ContactRegistration, current_user=Depends(get_curr
     return _identity(key)
 
 
-def _contact(authorization: str = Header(default=""), db: Session = Depends(get_db)):
+def _contact_verifier(authorization: str = Header(default="")):
     if not re.fullmatch(r"Bearer vmct_[A-Za-z0-9_-]{43}", authorization):
         raise HTTPException(403, "Installation credential required")
-    verifier = hashlib.sha256(authorization[7:].encode("ascii")).hexdigest()
+    return hashlib.sha256(authorization[7:].encode("ascii")).hexdigest()
+
+
+def _contact(verifier=Depends(_contact_verifier), db: Session = Depends(get_db)):
     key = db.query(ApiKey).filter_by(key_hash=verifier, scope="contact", revoked_at=None).first()
     if key is None or not key.installation_binding:
         raise HTTPException(401, "Installation credential unavailable")
@@ -100,8 +259,24 @@ def contact_identity(key=Depends(_contact)):
 
 
 @contact_router.post("/installation/contact")
-def record_contact(key=Depends(_contact), db: Session = Depends(get_db)):
+def record_contact(verifier=Depends(_contact_verifier), db: Session = Depends(get_db),
+                   operation: UUID | None = Header(default=None, alias="X-Contact-Operation")):
     now = datetime.now(timezone.utc)
+    if operation is not None:
+        # Prove that the host can use the staged bearer over the contact transport.
+        # Only a fresh owner session may subsequently activate it.
+        rows = db.query(ApiKey).filter_by(scope="contact", contact_operation=str(operation),
+                                          contact_verifier=verifier).filter(
+            ApiKey.contact_stage.in_(("staged", "verified")), ApiKey.contact_expires > now)
+        key = rows.with_for_update().first()
+        if key is None:
+            raise HTTPException(401, "Pending installation credential unavailable")
+        identity = {**_identity(key), "id": str(operation)}
+        if rows.update({"contact_stage": "verified"}, synchronize_session=False) != 1:
+            raise HTTPException(401, "Pending installation credential unavailable")
+        db.commit()
+        return identity
+    key = _contact(verifier, db)
     if db.query(ApiKey).filter_by(id=key.id, revoked_at=None).update({"last_used_at": now}) != 1:
         raise HTTPException(401, "Installation credential unavailable")
     identity = _identity(key)
@@ -116,7 +291,7 @@ def create_api_key(
     db: Session = Depends(get_db),
 ):
     # Ensure user row exists before inserting the API key (FK safety, same
-    # pattern as create_engagement — JWT auth gives us the user's info directly).
+    # pattern as create_engagement â€” JWT auth gives us the user's info directly).
     user = db.query(User).filter(User.github_id == current_user["github_id"]).first()
     if not user:
         user = User(
@@ -151,7 +326,7 @@ def create_api_key(
         "label":      key.label,
         "scope":      key.scope,
         "created_at": key.created_at.isoformat() if key.created_at else None,
-        "token":      raw,  # plaintext shown once — not stored, only the hash is
+        "token":      raw,  # plaintext shown once â€” not stored, only the hash is
     }
 
 
@@ -166,28 +341,25 @@ def list_api_keys(
         .order_by(ApiKey.created_at.desc())
         .all()
     )
-    return {
-        "keys": [
-            {
-                "id":           k.id,
-                "label":        k.label,
-                "scope":        k.scope or "full",
-                **({"installation_binding": k.installation_binding, "owner": k.github_id,
-                    "revoked_at": k.revoked_at.isoformat() if k.revoked_at else None} if k.scope == "contact" else {}),
-                "created_at":   k.created_at.isoformat()   if k.created_at   else None,
-                "last_used_at": (k.last_used_at.replace(tzinfo=timezone.utc).isoformat() if k.scope == "contact"
-                                 else k.last_used_at.isoformat()) if k.last_used_at else None,
-            }
-            for k in keys if k.revoked_at is None
-        ],
-        "revoked_contacts": [
-            {"id": k.id, "owner": k.github_id, "installation_binding": k.installation_binding,
-             "scope": "contact", "label": k.label, "created_at": k.created_at.isoformat(),
-             "last_used_at": k.last_used_at.replace(tzinfo=timezone.utc).isoformat() if k.last_used_at else None,
-             "revoked_at": k.revoked_at.replace(tzinfo=timezone.utc).isoformat()}
-            for k in keys if k.scope == "contact" and k.revoked_at is not None
-        ],
-    }
+    active, revoked = [], []
+    for key in keys:
+        item = {"id": key.id, "label": key.label, "scope": key.scope or "full"}
+        for field in ("created_at", "last_used_at"):
+            value = getattr(key, field)
+            if value and key.scope == "contact" and value.tzinfo is None:
+                value = value.replace(tzinfo=timezone.utc)
+            item[field] = value.isoformat() if value else None
+        if key.scope == "contact":
+            revoked_at = key.revoked_at
+            if revoked_at and revoked_at.tzinfo is None:
+                revoked_at = revoked_at.replace(tzinfo=timezone.utc)
+            item.update(host_cleanup_confirmed=key.contact_stage == "removed", operation=_operation(key), installation_binding=key.installation_binding, owner=key.github_id,
+                        revoked_at=revoked_at.isoformat() if revoked_at else None)
+        if key.revoked_at is None:
+            active.append(item)
+        elif key.scope == "contact":
+            revoked.append(item)
+    return {"keys": active, "revoked_contacts": revoked}
 
 
 @router.delete("/auth/apikeys/{key_id}")
@@ -204,7 +376,10 @@ def revoke_api_key(
         raise HTTPException(status_code=404, detail="API key not found")
     log_action(db, current_user["github_id"], "revoke", "apikey", key.id)
     if key.scope == "contact":
-        key.revoked_at = key.revoked_at or datetime.now(timezone.utc)
+        changed = db.query(ApiKey).filter_by(id=key_id, github_id=current_user["github_id"], scope="contact").update(
+            {**_clear_operation(), "revoked_at": key.revoked_at or datetime.now(timezone.utc)}, synchronize_session=False)
+        if changed != 1:
+            raise HTTPException(409, "Installation changed; refresh status")
     else:
         db.delete(key)
     db.commit()

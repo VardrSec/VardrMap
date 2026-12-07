@@ -4,7 +4,8 @@ import LocalPasswordForm from "./LocalPasswordForm";
 import PlatformStatusPanel from "./PlatformStatusPanel";
 import SourceCodeLink from "./SourceCodeLink";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { timestamp } from "../lib/platformStatus";
 import { ApiKey } from "../types";
 import { useAppContext } from "../context/AppContext";
 import { Panel, Input, PrimaryButton, DangerButton, SectionHeader } from "./ui";
@@ -45,6 +46,9 @@ export default function SettingsSection() {
   const { authFetch, navigate, setMessage, selectedEngagement, state } = useAppContext();
   const fullInstallation = process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full";
   const [keys,       setKeys]       = useState<ApiKey[] | "loading" | "unavailable">("loading");
+  const keyRequest = useRef(0);
+  const [checkedAt, setCheckedAt] = useState(0);
+  const [confirmContact, setConfirmContact] = useState<string | null>(null);
   const [label,      setLabel]      = useState("");
   const [keyScope,   setKeyScope]   = useState<"full" | "runner">("full");
   const [newToken,   setNewToken]   = useState<string | null>(null);
@@ -57,13 +61,16 @@ export default function SettingsSection() {
   const [minSeverity, setMinSeverity] = useState("high");
 
   const loadKeys = useCallback(async () => {
+    const request = ++keyRequest.current;
     try {
       const res = await authFetch("/auth/apikeys", { cache: "no-store" });
       if (!res.ok) throw new Error();
       const data = await res.json();
       if (!Array.isArray(data?.keys)) throw new Error();
+      if (request !== keyRequest.current) return;
       setKeys([...data.keys, ...(data.revoked_contacts ?? [])]);
-    } catch { setKeys("unavailable"); }
+      setCheckedAt(Date.now());
+    } catch { if (request === keyRequest.current) setKeys("unavailable"); }
   }, [authFetch]);
 
   useEffect(() => { void loadKeys(); }, [loadKeys]);
@@ -115,24 +122,36 @@ export default function SettingsSection() {
     } catch { setMessage("Failed to generate API key."); }
   }
 
-  async function revoke(keyId: string) {
+  async function revoke(keyId: string, installationBinding?: string) {
     try {
-      const res = await authFetch(`/auth/apikeys/${keyId}`, { method: "DELETE" });
+      const res = await authFetch(installationBinding ? `/auth/apikeys/contact/${installationBinding}/${keyId}` : `/auth/apikeys/${keyId}`, { method: "DELETE" });
       if (!res.ok) {
         if (res.status >= 500 || res.status === 404) throw new Error();
         setMessage("Failed to revoke API key.");
         return;
       }
-      if (newToken) setNewToken(null);
+      if (!installationBinding && newToken) setNewToken(null);
       setRunnerKey(current => current.status === "generated" && current.id === keyId
         ? { status: "revoked" } : current);
-      setVerifyState("idle");
+      if (!installationBinding) setVerifyState("idle");
       await loadKeys();
-      setMessage("API key revoked.");
+      setMessage(installationBinding ? "Installation contact revoked in Map." : "API key revoked.");
     } catch {
       await loadKeys();
-      setMessage("Revocation could not be confirmed. Check Active Keys before retrying.");
+      setMessage(installationBinding
+        ? "Revocation could not be confirmed. Refresh installation status before retrying."
+        : "Revocation could not be confirmed. Check Active Keys before retrying.");
     }
+  }
+
+  async function requestContactChange(key: ApiKey, action = key.revoked_at ? "reconnect" : "rotate") {
+    try {
+      const response = await authFetch(`/auth/apikeys/contact/${key.id}/operations/${action}`, { method: "POST" });
+      if (!response.ok) throw new Error();
+    } catch {
+      setMessage("The contact request could not be confirmed. Check installation status before retrying.");
+    }
+    await loadKeys();
   }
 
   async function generateRunnerKey() {
@@ -194,7 +213,7 @@ export default function SettingsSection() {
   </>;
 
   const contacts = Array.isArray(keys) ? keys.filter(key => key.scope === "contact") : [];
-  const activeKeys = Array.isArray(keys) ? keys.filter(key => !key.revoked_at) : [];
+  const activeKeys = Array.isArray(keys) ? keys.filter(key => !key.revoked_at && !(fullInstallation && key.scope === "contact")) : [];
 
   return (
     <div className="space-y-7">
@@ -232,16 +251,44 @@ export default function SettingsSection() {
             Full setup saves a contact-only credential on your computer. Execution requires separate owner authorization.
             Resume interrupted enrollment with <code>vardrsec finish-setup</code>.
           </p>
+          <button className="mb-2 text-xs underline" onClick={loadKeys}>Refresh installation status</button>
+          {Array.isArray(keys) && <p className="mb-2 text-xs text-muted">Checked {new Date(checkedAt).toLocaleString()}</p>}
           {keys === "unavailable" ? <p role="status">Installation contact status unavailable.</p>
             : keys === "loading" ? <p role="status">Checking installation contact…</p>
             : !contacts.length ? <p>No automatic enrollment recorded for this account.</p>
             : contacts.map(key => <div key={key.id} className="mb-3 text-sm">
-                <p>{key.revoked_at ? "Access revoked" : key.last_used_at ? "Host reported contact" : "Awaiting host confirmation"}</p>
-                {key.revoked_at && <p>To reconnect this installation, sign in through <code>vardrsec finish-setup --reconnect</code> on its host.</p>}
-                {key.last_used_at && <p>Last confirmed contact {new Date(key.last_used_at).toLocaleString()}</p>}
+                <p className="font-semibold">Installation {key.installation_binding?.slice(0, 12)}</p>
+                <p>{contactStatus(key, checkedAt)}</p>
+                {key.revoked_at && <p>For manual recovery, sign in through <code>vardrsec finish-setup --reconnect</code> on its host.</p>}
+                {key.revoked_at && <p>Revoked in Map {new Date(key.revoked_at).toLocaleString()}. {key.host_cleanup_confirmed ? "Host confirmed credential removal." : "Host credential removal is unconfirmed."}</p>}
+                {key.last_used_at && Number.isFinite(timestamp(key.last_used_at)) && <p>Last confirmed contact {new Date(key.last_used_at).toLocaleString()}</p>}
                 <details className="text-xs text-muted"><summary>Installation details</summary>
-                  <p>Owner {key.owner}</p><p>Installation {key.installation_binding}</p><p>Key {key.id}</p>
+                  {key.created_at && <p>Credential created {new Date(key.created_at).toLocaleString()}</p>}
+                  <p>Label {key.label}</p><p>Owner {key.owner}</p><p>Installation {key.installation_binding}</p><p>Key {key.id}</p>
                 </details>
+                {key.operation && <p>{key.operation.stage === "activated"
+                  ? "Replacement active. Host cleanup awaits confirmation."
+                  : key.operation.stage === "verified" ? "Replacement contact verified. Awaiting host activation."
+                  : key.operation.stage === "staged" ? "Replacement staged. Awaiting authenticated contact."
+                  : "Awaiting owner sign-in on the installation host."}</p>}
+                {key.operation && key.operation.binding === key.installation_binding
+                  && /^[0-9a-f]{64}$/.test(key.operation.binding)
+                  && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(key.operation.id)
+                  && (key.operation.stage === "activated" || timestamp(key.operation.expires_at) > checkedAt)
+                  ? <a className="mr-3 underline" href={`vardrsec-contact-${key.operation.binding}:${key.operation.id}`}>Continue on installation host</a>
+                  : <button className="mr-3 underline" onClick={() => requestContactChange(key)}>
+                      {key.revoked_at ? "Reconnect installation" : "Rotate contact credential"}
+                    </button>}
+                {key.revoked_at && !key.host_cleanup_confirmed && (!key.operation || timestamp(key.operation.expires_at) <= checkedAt) &&
+                  <button className="mr-3 underline" onClick={() => requestContactChange(key, "cleanup")}>Remove revoked credential from host</button>}
+                {(!key.revoked_at || key.operation) && (confirmContact === key.id ? <div className="mt-2 space-y-1">
+                  <p>Map will revoke this credential and cancel its pending requests, even while the host is offline.</p>
+                  <DangerButton label="Confirm revocation" small onClick={() => {
+                    setConfirmContact(null);
+                    void revoke(key.id, key.installation_binding);
+                  }} />
+                  <button className="ml-3 text-xs underline" onClick={() => setConfirmContact(null)}>Cancel</button>
+                </div> : <DangerButton label="Revoke installation contact" small onClick={() => setConfirmContact(key.id)} />)}
               </div>)}
           {selectedEngagement && <PrimaryButton label="Open Scope" onClick={() => navigate("scope")} />}
           <details className="mt-4 space-y-5">
@@ -456,6 +503,14 @@ export default function SettingsSection() {
       </Panel>
     </div>
   );
+}
+
+function contactStatus(key: ApiKey, checkedAt: number) {
+  if (key.revoked_at) return "Access revoked";
+  if (!key.last_used_at) return "Awaiting host confirmation";
+  const age = checkedAt - timestamp(key.last_used_at);
+  if (!Number.isFinite(age) || age < -5000) return "Contact time unknown";
+  return age < 300_000 ? "Host reported contact within five minutes" : "No contact reported in the last five minutes";
 }
 
 function CopyLine({ text, onCopy }: { text: string; onCopy: (text: string) => void }) {

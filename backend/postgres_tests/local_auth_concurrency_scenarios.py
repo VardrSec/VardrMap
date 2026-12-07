@@ -1,6 +1,9 @@
 """Subprocess scenarios isolated from the SQLite suite's global app fixtures."""
 
+import hashlib
+import hmac
 import sys
+from uuid import uuid4
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -25,7 +28,7 @@ from local_auth import (
     resolve_session,
     verify_login,
 )
-from models import LocalCredential, LocalSession
+from models import ApiKey, LocalCredential, LocalSession
 import local_accounts
 
 PASSWORD = "concurrency fixture password 937!"
@@ -205,6 +208,47 @@ def active_request(user_id):
     )
 
 
+def contact_rotation(user_id):
+    from routers.apikeys import ContactStep, advance_contact_operation, request_contact_operation
+
+    key_id = uuid4()
+    binding, predecessor = "b" * 64, hashlib.sha256(b"fixture predecessor").hexdigest()
+    owner = {"auth_method": "local", "github_id": user_id}
+    with SessionLocal() as db:
+        db.add(ApiKey(id=str(key_id), github_id=user_id, key_hash=predecessor, scope="contact", installation_binding=binding))
+        db.commit()
+    barrier = Barrier(2)
+
+    def begin(_):
+        with SessionLocal() as db:
+            barrier.wait(timeout=10)
+            return request_contact_operation(key_id, "rotate", owner, db)["id"]
+
+    with ThreadPoolExecutor(2) as pool:
+        first, second = pool.map(begin, range(2))
+    assert first == second
+    with SessionLocal() as db:
+        raw = issue_session(db, user_id, Response())
+
+    def stage(index):
+        candidate = hashlib.sha256(f"fixture {index}".encode()).hexdigest()
+        proof = hmac.digest(bytes.fromhex(predecessor), f"{first}:{binding}:stage:{candidate}".encode(), "sha256").hex()
+        with SessionLocal() as db:
+            barrier.wait(timeout=10)
+            try:
+                advance_contact_operation(first, "stage", ContactStep(verifier=candidate, proof=proof), request(raw), owner, db)
+            except HTTPException as error:
+                assert error.status_code == 409
+                return None
+            return candidate
+
+    with ThreadPoolExecutor(2) as pool:
+        winners = [result for result in pool.map(stage, range(2)) if result is not None]
+    with SessionLocal() as db:
+        key = db.get(ApiKey, str(key_id))
+        assert winners == [key.contact_verifier] and key.key_hash == predecessor
+
+
 if __name__ == "__main__":
     try:
         with SessionLocal() as db:
@@ -214,6 +258,7 @@ if __name__ == "__main__":
             "login_recovery": login_recovery,
             "password_changes": password_changes,
             "active_request": active_request,
+            "contact_rotation": contact_rotation,
         }[sys.argv[1]](user_id)
     finally:
         engine.dispose()
