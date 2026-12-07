@@ -155,11 +155,13 @@ def advance_contact_operation(operation: UUID, step: Literal["stage", "activate"
     if not verifier or not hmac.compare_digest(hmac.digest(bytes.fromhex(verifier), message, "sha256").hex(), payload.proof):
         raise HTTPException(403, "Protected host confirmation required")
     rows = rows.filter_by(id=key.id, contact_stage=stage, revoked_at=key.revoked_at)
-    if step == "stage" and stage in ("requested", "staged"):
+    if step == "stage" and stage in ("requested", "staged", "verified"):
         if payload.verifier == key.key_hash or (key.contact_verifier and key.contact_verifier != payload.verifier):
             raise HTTPException(409, "A distinct, matching replacement is required")
+        if stage == "verified":
+            return _operation(key)
         values = dict(contact_stage="staged", contact_verifier=payload.verifier)
-    elif step == "activate" and stage == "staged" and payload.verifier == key.contact_verifier:
+    elif step == "activate" and stage == "verified" and payload.verifier == key.contact_verifier:
         values = dict(id=op_id, key_hash=payload.verifier, contact_verifier=None, revoked_at=None,
                       created_at=datetime.now(timezone.utc), last_used_at=None, contact_stage="activated")
     elif step == "activate" and stage == "activated" and payload.verifier == key.key_hash:
@@ -238,10 +240,13 @@ def register_contact(payload: ContactRegistration, current_user=Depends(get_curr
     return _identity(key)
 
 
-def _contact(authorization: str = Header(default=""), db: Session = Depends(get_db)):
+def _contact_verifier(authorization: str = Header(default="")):
     if not re.fullmatch(r"Bearer vmct_[A-Za-z0-9_-]{43}", authorization):
         raise HTTPException(403, "Installation credential required")
-    verifier = hashlib.sha256(authorization[7:].encode("ascii")).hexdigest()
+    return hashlib.sha256(authorization[7:].encode("ascii")).hexdigest()
+
+
+def _contact(verifier=Depends(_contact_verifier), db: Session = Depends(get_db)):
     key = db.query(ApiKey).filter_by(key_hash=verifier, scope="contact", revoked_at=None).first()
     if key is None or not key.installation_binding:
         raise HTTPException(401, "Installation credential unavailable")
@@ -254,8 +259,24 @@ def contact_identity(key=Depends(_contact)):
 
 
 @contact_router.post("/installation/contact")
-def record_contact(key=Depends(_contact), db: Session = Depends(get_db)):
+def record_contact(verifier=Depends(_contact_verifier), db: Session = Depends(get_db),
+                   operation: UUID | None = Header(default=None, alias="X-Contact-Operation")):
     now = datetime.now(timezone.utc)
+    if operation is not None:
+        # Prove that the host can use the staged bearer over the contact transport.
+        # Only a fresh owner session may subsequently activate it.
+        rows = db.query(ApiKey).filter_by(scope="contact", contact_operation=str(operation),
+                                          contact_verifier=verifier).filter(
+            ApiKey.contact_stage.in_(("staged", "verified")), ApiKey.contact_expires > now)
+        key = rows.with_for_update().first()
+        if key is None:
+            raise HTTPException(401, "Pending installation credential unavailable")
+        identity = {**_identity(key), "id": str(operation)}
+        if rows.update({"contact_stage": "verified"}, synchronize_session=False) != 1:
+            raise HTTPException(401, "Pending installation credential unavailable")
+        db.commit()
+        return identity
+    key = _contact(verifier, db)
     if db.query(ApiKey).filter_by(id=key.id, revoked_at=None).update({"last_used_at": now}) != 1:
         raise HTTPException(401, "Installation credential unavailable")
     identity = _identity(key)

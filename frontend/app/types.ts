@@ -83,7 +83,7 @@ export type Engagement = {
 };
 export type ContactOperation = {
   id: string; binding: string; key_id: string; owner: string; action: "rotate" | "reconnect" | "cleanup";
-  stage: "requested" | "staged" | "activated"; expires_at: string;
+  stage: "requested" | "staged" | "verified" | "activated"; expires_at: string;
 };
 export type ApiKey = { id: string; label: string; scope: "full" | "runner" | "contact"; created_at: string | null; last_used_at: string | null; installation_binding?: string; owner?: string; host_cleanup_confirmed?: boolean; operation?: ContactOperation | null; revoked_at?: string | null };
 export type Service = {

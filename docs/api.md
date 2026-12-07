@@ -336,8 +336,11 @@ cleanup after activation. Execution permissions are separate.
 
 The authenticated host helper reads the operation and checks its owner and
 binding. The `stage`, `activate`, and `finish` steps require owner authentication
-and proof of protected credential custody. Activation retires the predecessor
-atomically. The final step confirms removal of its local protected entry.
+and proof of protected credential custody. Before activation, the helper reads the replacement from protected storage and
+sends it as the bearer to `POST /installation/contact` with `X-Contact-Operation`
+set to the pending operation ID. It checks the returned key ID, owner, scope and
+installation binding. Only then can the owner-authenticated activation retire
+the predecessor atomically. The final step confirms removal of its local protected entry.
 
 ### `POST /auth/apikeys/contact-operations/{operation}/removed`
 

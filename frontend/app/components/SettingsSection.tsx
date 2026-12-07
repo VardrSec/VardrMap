@@ -268,7 +268,8 @@ export default function SettingsSection() {
                 </details>
                 {key.operation && <p>{key.operation.stage === "activated"
                   ? "Replacement active. Host cleanup awaits confirmation."
-                  : key.operation.stage === "staged" ? "Replacement staged. Awaiting host activation."
+                  : key.operation.stage === "verified" ? "Replacement contact verified. Awaiting host activation."
+                  : key.operation.stage === "staged" ? "Replacement staged. Awaiting authenticated contact."
                   : "Awaiting owner sign-in on the installation host."}</p>}
                 {key.operation && key.operation.binding === key.installation_binding
                   && /^[0-9a-f]{64}$/.test(key.operation.binding)
