@@ -46,6 +46,7 @@ def lock_job(db: Session, job_id: str, user: dict):
     )
 
 
+TERMINAL_STATES = frozenset({"completed", "failed", "cancelled"})
 LEASE_SECONDS = 10
 
 
@@ -56,6 +57,12 @@ def no_store(response: Response | None):
 
 def now():
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def observed_state(row: JobExecution) -> str:
+    if row.state in {"active", "cancel_requested"} and row.expires_at <= now():
+        return "uncertain"
+    return row.state
 
 
 class TargetBinding(BaseModel):

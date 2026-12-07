@@ -207,6 +207,41 @@ def test_expired_lease_never_resurrects(
     assert client.post(f"/jobs/{job}/claim", headers=runner_headers).status_code == 409
 
 
+def test_stale_cancel_is_uncertain_until_the_owner_confirms(client, program_id, auth_headers, runner_headers):
+    job, payload = claimed(client, program_id, auth_headers, runner_headers)
+    path = f"/jobs/{job}"
+    assert client.patch(path, json={"status": "failed"}, headers=auth_headers).json()["execution_state"] == "cancel_requested"
+    with _SessionLocal() as db:
+        db.get(JobExecution, job).expires_at = now() - timedelta(seconds=1)
+        db.commit()
+    receipt = client.get(path + "/execution", headers=auth_headers).json()
+    assert receipt["state"] == "uncertain" and not receipt["termination_confirmed"]
+    assert client.patch(path, json={"status": "failed"}, headers=auth_headers).json()["execution_state"] == "uncertain"
+    assert client.post(path + "/control", json=payload, headers=runner_headers).json()["action"] == "cancel"
+    with _SessionLocal() as db:
+        assert db.get(JobExecution, job).state == "cancel_requested"
+    assert client.post(path + "/execution-finish", json={**payload, "outcome": "cancelled"},
+                       headers=runner_headers).json()["state"] == "cancelled"
+    assert client.get(path + "/execution", headers=auth_headers).json()["termination_confirmed"]
+
+
+def test_unreserved_attempt_survives_delete_until_terminal(client, program_id, auth_headers, runner_headers):
+    job, payload = claimed(client, program_id, auth_headers, runner_headers)
+    path = f"/jobs/{job}"
+    for state in ("active", "cancel_requested", "uncertain"):
+        if state == "cancel_requested":
+            client.patch(path, json={"status": "failed"}, headers=auth_headers).raise_for_status()
+        elif state == "uncertain":
+            client.post(path + "/execution-finish", json={**payload, "outcome": state}, headers=runner_headers).raise_for_status()
+        assert client.delete(path, headers=auth_headers).status_code == 409
+        with _SessionLocal() as db:
+            receipt = db.get(JobExecution, job)
+            assert receipt.state == state and not receipt.capacity_reserved
+            assert db.get(ScanJob, job).status == "running"
+    client.post(path + "/execution-finish", json={**payload, "outcome": "cancelled"}, headers=runner_headers).raise_for_status()
+    assert client.delete(path, headers=auth_headers).status_code == 200
+
+
 def test_duplicate_completion_and_revoked_key(
     client, program_id, auth_headers, runner_headers
 ):
