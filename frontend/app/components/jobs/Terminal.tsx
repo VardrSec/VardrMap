@@ -58,6 +58,47 @@ function ToolGlyph({ tool, color }: { tool: string; color: string }) {
   );
 }
 
+function ExecutionStatus({ jobId }: { jobId: string }) {
+  const { authFetch } = useAppContext();
+  const [checking, setChecking] = useState(false);
+  const [observation, setObservation] = useState<{ text: string; checkedAt: string } | null>(null);
+
+  async function check() {
+    setChecking(true);
+    let text = "Execution status unavailable.";
+    try {
+      const res = await authFetch(`/jobs/${jobId}/execution`, { cache: "no-store" });
+      if (res.ok) {
+        const receipt = await res.json();
+        if (receipt?.job_id === jobId && typeof receipt.termination_confirmed === "boolean"
+            && receipt.termination_confirmed === (receipt.state === "cancelled")) {
+          switch (receipt.state) {
+            case "active": text = "Runner holds an active execution lease."; break;
+            case "cancel_requested": text = "Stop requested. Awaiting Runner confirmation."; break;
+            case "cancelled": text = "Runner confirmed termination."; break;
+            case "uncertain": text = "Execution outcome uncertain."; break;
+            case "completed": text = "Runner reported completion."; break;
+            case "failed": text = "Runner reported failure."; break;
+          }
+        }
+      } else if (res.status === 404) {
+        text = "No execution receipt available for this job.";
+      }
+    } catch { /* The receipt may be unreachable. */ }
+    setObservation({ text, checkedAt: new Date().toLocaleString() });
+    setChecking(false);
+  }
+
+  return (
+    <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs text-muted">
+      <button className="underline" disabled={checking} onClick={check}>
+        {checking ? "Checking execution status…" : "Check execution status"}
+      </button>
+      {observation && <p role="status">{observation.text} Checked {observation.checkedAt}.</p>}
+    </div>
+  );
+}
+
 const POLL_MS = 3000;
 
 type TerminalProps = {
@@ -168,6 +209,7 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onDe
           </svg>
         </button>
       </div>
+      <ExecutionStatus key={job.id} jobId={job.id} />
 
       {/* progress strip */}
       <div className="flex items-center gap-3 border-b border-[#2e2e2e] bg-[#161616] px-4 py-2">

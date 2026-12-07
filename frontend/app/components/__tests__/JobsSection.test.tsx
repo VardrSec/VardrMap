@@ -71,6 +71,32 @@ describe("JobsSection", () => {
     localStorage.removeItem("vardrmap:jobs:prefs");
   });
 
+  it("reads the selected job receipt and requires Runner confirmation before reporting termination", async () => {
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const running = { ...NEW_JOB, status: "running" };
+    const path = "/jobs/job-1/execution";
+    const receipt = { job_id: running.id, state: "cancel_requested", termination_confirmed: false };
+    const routes = {
+      ...BASE_ROUTES,
+      [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [running] } },
+      [`GET ${path}`]: { body: receipt },
+    };
+    const { authFetch } = renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { routes });
+    await userEvent.click(await screen.findByRole("row", { name: /nuclei/i }));
+    const check = await screen.findByRole("button", { name: "Check execution status" });
+    await userEvent.click(check);
+    expect(await screen.findByText(/Stop requested\. Awaiting Runner confirmation/)).toBeInTheDocument();
+    Object.assign(receipt, { state: "cancelled", termination_confirmed: true, job_id: "different-job" });
+    await userEvent.click(check);
+    expect(await screen.findByText(/Execution status unavailable/)).toBeInTheDocument();
+    receipt.job_id = running.id;
+    await userEvent.click(check);
+    expect(await screen.findByText(/Runner confirmed termination/)).toBeInTheDocument();
+    expect(authFetch).toHaveBeenCalledWith(path, { cache: "no-store" });
+    expect(authFetch.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
+    localStorage.removeItem("vardrmap:jobs:prefs");
+  });
+
   it("clears previous Runner contact when a later poll fails", async () => {
     jest.useFakeTimers();
     const checked = new Date().toISOString();
