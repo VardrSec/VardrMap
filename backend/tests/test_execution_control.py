@@ -277,6 +277,15 @@ def test_read_retained_managed_attempt(client, program_id, auth_headers, other_h
         response = client.get(url, headers=auth_headers)
         assert response.headers["cache-control"] == "no-store"
         assert response.json() == {**ordinary, "managed_attempt_id": attempt}
+        from managed_wire import digest
+        binding = "b" * 64
+        contact = ApiKey(github_id=execution.owner, scope="contact", key_hash="c" * 64, installation_binding=binding)
+        db.add(contact)
+        db.commit()
+        recovery = client.get(url, headers=auth_headers).json()["journal_recovery"]
+        assert recovery == {"engagement_id": program_id, "installations": [binding],
+                            "association_sha256": digest({"origin": execution.origin, "runner_id": execution.runner_id,
+                                                         "principal_sha256": execution.principal_hash})}
         assert client.get(url, headers=other_headers).status_code == 404
         assert client.get(url, headers=runner_headers).json() == ordinary
         db.add(EngagementMember(program_id=program_id, owner_github_id=execution.owner,
@@ -292,5 +301,8 @@ def test_read_retained_managed_attempt(client, program_id, auth_headers, other_h
             assert client.get(url, headers=auth_headers).json() == ordinary
             setattr(row, field, original)
             db.commit()
+        contact.revoked_at = now()
+        db.commit()
+        assert "journal_recovery" not in client.get(url, headers=auth_headers).json()
         db.refresh(contract)
         assert contract.consumed and approval.issued == 1 and execution.state == ordinary["state"]

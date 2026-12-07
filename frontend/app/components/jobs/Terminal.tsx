@@ -58,15 +58,19 @@ function ToolGlyph({ tool, color }: { tool: string; color: string }) {
   );
 }
 
+const RECEIPT_UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+
 function ExecutionStatus({ jobId }: { jobId: string }) {
   const { authFetch } = useAppContext();
   const [checking, setChecking] = useState(false);
-  const [observation, setObservation] = useState<{ text: string; checkedAt: string; attemptId: string | null } | null>(null);
+  const [observation, setObservation] = useState<{ text: string; checkedAt: string; attemptId: string | null; installations: string[]; held: boolean } | null>(null);
 
   async function check() {
     setChecking(true);
     let text = "Execution status unavailable.";
     let attemptId: string | null = null;
+    let installations: string[] = [];
+    let held = false;
     try {
       const res = await authFetch(`/jobs/${jobId}/execution`, { cache: "no-store" });
       if (res.ok) {
@@ -83,15 +87,21 @@ function ExecutionStatus({ jobId }: { jobId: string }) {
             default: throw new Error("Unrecognized execution receipt");
           }
           if (typeof receipt.managed_attempt_id === "string"
-              && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(receipt.managed_attempt_id)) {
+              && RECEIPT_UUID.test(receipt.managed_attempt_id)) {
             attemptId = receipt.managed_attempt_id;
+            if (process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full" && RECEIPT_UUID.test(jobId)
+                && Array.isArray(receipt.journal_recovery?.installations)) {
+              installations = receipt.journal_recovery.installations.filter(
+                (binding: unknown) => typeof binding === "string" && /^[0-9a-f]{64}$/.test(binding));
+              held = !["failed", "completed", "cancelled"].includes(receipt.state);
+            }
           }
         }
       } else if (res.status === 404) {
         text = "No execution receipt available for this job.";
       }
     } catch { /* The receipt may be unreachable. */ }
-    setObservation({ text, attemptId, checkedAt: new Date().toLocaleString() });
+    setObservation({ text, attemptId, installations, held, checkedAt: new Date().toLocaleString() });
     setChecking(false);
   }
 
@@ -103,6 +113,13 @@ function ExecutionStatus({ jobId }: { jobId: string }) {
       {observation && <p role="status">{observation.text} Checked {observation.checkedAt}.
         {observation.attemptId && <span className="block break-all">Managed attempt <code>{observation.attemptId}</code></span>}
       </p>}
+      {observation && observation.installations.length > 0 && <>
+        {observation.held && <p>Map has no terminal receipt. Local evidence stays held until Runner records a terminal outcome.</p>}
+        {observation.installations.map(binding => <a key={binding} className="block underline"
+          href={`vardrsec-contact-${binding}:recover/${jobId}/${observation.attemptId}`}>
+          Check local evidence on installation {binding.slice(0, 12)}
+        </a>)}
+      </>}
     </div>
   );
 }

@@ -73,10 +73,13 @@ describe("JobsSection", () => {
 
   it("reads the selected job receipt and requires Runner confirmation before reporting termination", async () => {
     localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
-    const running = { ...NEW_JOB, status: "running" };
-    const path = "/jobs/job-1/execution";
+    const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+    const running = { ...NEW_JOB, id: "ce494273-20da-42d8-955c-191ba36ee0a0", status: "running" };
+    const path = `/jobs/${running.id}/execution`;
+    const binding = "b".repeat(64);
     const attempt = "f124ebdc-38ea-452b-a231-59e43d739d48";
-    const receipt = { job_id: running.id, state: "cancel_requested", termination_confirmed: false, managed_attempt_id: attempt };
+    const receipt = { job_id: running.id, state: "cancel_requested", termination_confirmed: false, managed_attempt_id: attempt,
+      journal_recovery: { installations: [binding, "invalid"] } };
     const routes = {
       ...BASE_ROUTES,
       [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [running] } },
@@ -88,10 +91,15 @@ describe("JobsSection", () => {
     await userEvent.click(check);
     expect(await screen.findByText(/Stop requested\. Awaiting Runner confirmation/)).toBeInTheDocument();
     expect(screen.getByText(attempt)).toBeVisible();
+    expect(screen.getByRole("link", { name: /Check local evidence/ })).toHaveAttribute("href",
+      `vardrsec-contact-${binding}:recover/${running.id}/${attempt}`);
+    expect(screen.getByText(/Local evidence stays held/)).toBeVisible();
+    env.restore();
     Object.assign(receipt, { state: "cancelled", termination_confirmed: true, job_id: "different-job" });
     await userEvent.click(check);
     expect(await screen.findByText(/Execution status unavailable/)).toBeInTheDocument();
     expect(screen.queryByText(attempt)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Check local evidence/ })).toBeNull();
     receipt.job_id = running.id;
     receipt.managed_attempt_id = "malformed";
     await userEvent.click(check);

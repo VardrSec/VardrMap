@@ -14,6 +14,7 @@ import assessments
 import enforcement
 import execution_control as control
 import managed_authority
+from managed_wire import digest as managed_digest
 import concurrency_budget
 import target_budget
 import duration_budget
@@ -31,6 +32,7 @@ from deps import (
 )
 from limiter import limiter
 from models import (
+    ApiKey,
     AuthorizationTestCase,
     Engagement,
     Evidence,
@@ -1054,6 +1056,17 @@ def execution_status(job_id: str, current_user: dict = Depends(get_current_user)
             .scalar())
         if attempt_id and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", attempt_id):
             receipt["managed_attempt_id"] = attempt_id
+            contacts = db.query(ApiKey.installation_binding).filter(
+                ApiKey.github_id == execution.owner, ApiKey.scope == "contact", ApiKey.revoked_at.is_(None),
+                ApiKey.installation_binding.isnot(None),
+            ).distinct().order_by(ApiKey.installation_binding).all()
+            installations = [binding for (binding,) in contacts if re.fullmatch(r"[0-9a-f]{64}", binding)]
+            if installations:
+                receipt["journal_recovery"] = {
+                    "installations": installations, "engagement_id": job.program_id,
+                    "association_sha256": managed_digest({"origin": execution.origin, "runner_id": execution.runner_id,
+                                                         "principal_sha256": execution.principal_hash}),
+                }
     return receipt
 
 
