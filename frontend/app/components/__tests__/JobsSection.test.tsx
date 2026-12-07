@@ -48,9 +48,33 @@ const NEW_JOB = {
 };
 
 describe("JobsSection", () => {
+  it.each([true, false])("preserves the managed authorization requirement (%s) when re-queueing", async managed => {
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const original = { ...NEW_JOB, tool_type: "vardrgate_api_test", status: "failed",
+      config: { test_case_id: "case-1" }, managed_approval_id: "old-approval", managed_attempt_id: "old-attempt",
+      ...(managed ? { authorization_contract_required: true } : {}) };
+    const path = `/engagements/${PROGRAM_ID}/jobs`;
+    const { authFetch } = renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { routes: {
+      ...BASE_ROUTES, [`GET ${path}`]: { body: { jobs: [original] } },
+      [`POST ${path}`]: { body: { ...original, id: "new-job", status: "pending" } },
+    } });
+    await userEvent.click(await screen.findByRole("row", { name: /api assessment|vardrgate/i }));
+    await userEvent.click(await screen.findByRole("button", { name: managed ? "Queue for fresh approval" : "re-queue" }));
+    expect(await screen.findByText(managed ? "New managed job queued. A fresh approval is required." : "Job re-queued.")).toBeVisible();
+    const writes = authFetch.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(writes).toHaveLength(1);
+    expect(writes[0][0]).toBe(path);
+    expect(JSON.parse(writes[0][1]?.body as string)).toEqual({
+      tool_type: original.tool_type, target_source: original.target_source, config: original.config,
+      ...(managed ? { authorization_contract_required: true } : {}),
+    });
+    localStorage.removeItem("vardrmap:jobs:prefs");
+  });
+
   it.each([
-    ["running", "cancel_requested", "Cancellation requested; waiting for Runner confirmation."],
-    ["failed", undefined, "Job cancelled."],
+    ["running", "cancel_requested", "Stop requested. Awaiting Runner confirmation."],
+    ["running", "uncertain", "Cancellation outcome unknown for this job."],
+    ["failed", undefined, "Map reports the job as failed. Runner termination is unconfirmed."],
   ])("reports cancellation accurately for a %s response", async (status, execution_state, message) => {
     localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
     const running = { ...NEW_JOB, status: "running", started_at: new Date().toISOString() };
@@ -581,5 +605,23 @@ describe("JobsSection", () => {
     expect(screen.queryByRole("button", { name: "Select nuclei" })).not.toBeInTheDocument();
     // Pipelines are untouched by the collapse.
     expect(screen.getByRole("button", { name: "Select Content Discovery" })).toBeInTheDocument();
+  });
+
+  it.each([
+    { ok: false, status: 503 },
+    { body: { ...NEW_JOB, id: "another-job", status: "failed" } },
+  ])("leaves cancellation uncertain after an unavailable or mismatched reply", async reply => {
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const running = { ...NEW_JOB, status: "running" };
+    renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { routes: {
+      ...BASE_ROUTES,
+      [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [running] } },
+      "PATCH /jobs/job-1": reply,
+    } });
+    await userEvent.click(await screen.findByRole("row", { name: /nuclei/i }));
+    await userEvent.click(await screen.findByRole("button", { name: "cancel" }));
+    expect(await screen.findByText("Cancellation outcome unknown for this job.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "cancel" })).toBeVisible();
+    localStorage.removeItem("vardrmap:jobs:prefs");
   });
 });

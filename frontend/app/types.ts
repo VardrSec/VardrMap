@@ -233,6 +233,7 @@ export type JobAssessment = {
 };
 
 export type ScanJob = {
+  authorization_contract_required?: boolean;
   id: string; program_id: string; tool_type: string; target_source: string;
   config: Record<string, unknown>; status: string;
   created_at: string | null; started_at: string | null; completed_at: string | null;
@@ -268,6 +269,7 @@ export type ToolDef = {
 };
 
 export type ScanJobUI = {
+  requiresManagedAuthorization?: boolean;
   id: string;
   tool: string;
   source: string;

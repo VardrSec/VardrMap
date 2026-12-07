@@ -290,7 +290,7 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onDe
             <button onClick={() => onRetry(job.id)}
               className="rounded-md border px-3 py-1 font-mono text-[11px] transition"
               style={{ borderColor: `${accent}55`, color: accent }}>
-              re-queue
+              {job.requiresManagedAuthorization ? "Queue for fresh approval" : "re-queue"}
             </button>
           )}
           {job.status === "done" && TOOL_TO_REVIEW_TAB[job.tool] && (

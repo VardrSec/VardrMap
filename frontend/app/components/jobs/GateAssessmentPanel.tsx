@@ -22,15 +22,27 @@ export default function GateAssessmentPanel({ engagementId, job }: { engagementI
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [evidenceError, setEvidenceError] = useState("");
+  const [readVersion, setReadVersion] = useState(0);
   const base = `/engagements/${engagementId}`;
   useEffect(() => {
     const c = new AbortController();
-    void requestJson<{ evidence: Evidence[]; total: number }>(authFetch, `${base}/evidence?job_id=${encodeURIComponent(job.id)}&limit=50&offset=${offset}`, { signal: c.signal }).then(data => {
+    void requestJson<{ evidence: Evidence[]; total: number }>(authFetch, `${base}/evidence?job_id=${encodeURIComponent(job.id)}&limit=50&offset=${offset}`, { signal: c.signal, cache: "no-store" }).then(data => {
       if (!Array.isArray(data.evidence) || typeof data.total !== "number") throw new Error("Evidence response was not recognized.");
-      if (!c.signal.aborted) { setEvidence(data.evidence); setTotal(data.total); setLoaded(true); }
-    }).catch(e => { if (!c.signal.aborted) setError(errorText(e)); });
+      if (!data.evidence.every(row => row?.job_id === job.id)) throw new Error("Evidence did not match the selected job.");
+      if (c.signal.aborted) return;
+      setEvidence(data.evidence);
+      setTotal(data.total);
+      setEvidenceError("");
+      setLoaded(true);
+    }).catch(e => {
+      if (c.signal.aborted) return;
+      setEvidence([]);
+      setLoaded(false);
+      setEvidenceError(errorText(e));
+    });
     return () => c.abort();
-  }, [authFetch, base, job.id, job.assessment, offset]);
+  }, [authFetch, base, job.id, job.assessment, offset, readVersion]);
   useEffect(() => {
     if (!linking || readOnly) return;
     const c = new AbortController();
@@ -66,6 +78,8 @@ export default function GateAssessmentPanel({ engagementId, job }: { engagementI
       <p>Credential checks describe a point in time. Missing checks and missing readback are unknown; scanner conclusions still need operator confirmation.</p>
     </>}
     {error && <p role="alert" className="text-red-400">{error}</p>}
+    {evidenceError && <p role="alert" className="text-red-400">{evidenceError}</p>}
+    <button className={buttonClass} onClick={() => setReadVersion(version => version + 1)}>Refresh recorded evidence</button>
     {!readOnly && <button className={buttonClass} onClick={() => setLinking(!linking)}>{linking ? "Hide finding selection" : "Link evidence to a finding"}</button>}
     {linking && !readOnly && <><Field label="Finding for selected evidence"><select className={fieldClass} value={findingId} onChange={e => setFindingId(e.target.value)}><option value="">Choose a finding</option>{findings.map(f => <option key={f.id} value={f.id}>{f.title}</option>)}</select></Field><Pages offset={findingOffset} count={findings.length} total={findingTotal} busy={busy} change={n => { setFindingId(""); setFindingOffset(n); }} /></>}
     {evidence.map(e => <div key={e.id} className="rounded border border-[#2e2e2e] p-3">
@@ -74,6 +88,6 @@ export default function GateAssessmentPanel({ engagementId, job }: { engagementI
       <details><summary className="cursor-pointer">Redacted execution record</summary><pre className="overflow-auto whitespace-pre-wrap break-all text-xs">{e.body}</pre></details>
       {e.finding_id ? <p>Linked finding: {e.finding_id}</p> : linking && !readOnly && <button className={buttonClass + " mt-2"} disabled={busy || !findingId} onClick={() => void link(e.id)}>Link this evidence</button>}
     </div>)}
-    {!error && loaded && total === 0 && <p>No execution evidence recorded for this job.</p>}{!loaded && !error && <p>Loading execution evidence…</p>}{loaded && <Pages offset={offset} count={evidence.length} total={total} busy={busy} change={setOffset} />}
+    {loaded && total === 0 && <p>No execution evidence recorded for this job.</p>}{!loaded && !evidenceError && <p>Loading execution evidence…</p>}{loaded && <Pages offset={offset} count={evidence.length} total={total} busy={busy} change={setOffset} />}
   </div></Panel>;
 }
