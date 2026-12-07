@@ -5,6 +5,16 @@ import type { JobEvent, ScanJobUI, LogLine } from "../../types";
 import { SessionExpiredError, useAppContext } from "../../context/AppContext";
 import { TOOLS, fmtClock, fmtDur } from "./mockData";
 
+const APPROVAL_STATUS = {
+  registered: "Map has a signed approval registered for this job.",
+  revoked: "The signed approval for this job was revoked.",
+  expired: "The signed approval window for this job has expired.",
+  upcoming: "The signed approval window for this job has not opened.",
+  issued: "Map already issued an execution contract for this job.",
+  consumed: "The execution contract for this job has already been consumed.",
+  unavailable: "Map could not verify the linked approval for this job.",
+};
+
 const LINE_COLOR: Record<string, string> = {
   sys:  "#7f849c",
   info: "#89b4fa",
@@ -248,10 +258,10 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onDe
         </button>
       </div>
       {process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full" && job.status === "pending"
-        && job.tool === "vardrgate_api_test" && job.requiresManagedAuthorization && localReview
+        && job.tool === "vardrgate_api_test" && job.requiresManagedAuthorization && localReview && !job.managedApproval
         && RECEIPT_UUID.test(job.id) && RECEIPT_UUID.test(localReview.engagementId) && (
         <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
-          <p>Pending managed request. An unsigned local review must precede approval.</p>
+          <p>No signed approval is registered for this job. An unsigned local review must precede approval.</p>
           {localReview.disabled && <p>Managed review is disabled on this Map installation.</p>}
           {!localReview.disabled && localReview.installations.length === 0 && <p>No active installation contact is recorded for this account.</p>}
           {!localReview.disabled && localReview.installations.filter(binding => typeof binding === "string" && /^[0-9a-f]{64}$/.test(binding))
@@ -259,6 +269,14 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onDe
               href={`vardrsec-contact-${binding}:review/${localReview.engagementId}/${job.id}`}>
               Open unsigned review on installation {binding.slice(0, 12)}
             </a>)}
+        </div>
+      )}
+      {process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full" && job.status === "pending"
+        && job.tool === "vardrgate_api_test" && job.requiresManagedAuthorization && job.managedApproval && (
+        <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
+          <p>{APPROVAL_STATUS[job.managedApproval.state] ?? APPROVAL_STATUS.unavailable}</p>
+          <p>Checked {new Date(job.managedApproval.observed_at).toLocaleString()}.</p>
+          {job.managedApproval.state === "registered" && <p>Execution still requires current local grants and worker checks.</p>}
         </div>
       )}
       <ExecutionStatus key={job.id} jobId={job.id} />

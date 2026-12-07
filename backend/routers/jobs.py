@@ -14,7 +14,7 @@ import assessments
 import enforcement
 import execution_control as control
 import managed_authority
-from managed_wire import digest as managed_digest
+from managed_wire import WireRefused, digest as managed_digest, timestamp
 import concurrency_budget
 import target_budget
 import duration_budget
@@ -668,6 +668,48 @@ def _active_contact_bindings(db, owner):
     return [binding for (binding,) in contacts if re.fullmatch(r"[0-9a-f]{64}", binding)]
 
 
+def _approval_observation(row, observed):
+    if row.revoked:
+        return "revoked"
+    if row.consumed is not None or row.issued:
+        if row.consumed is None or row.issued != row.ordinal:
+            return "unavailable"
+        return "consumed" if row.consumed else "issued"
+    try:
+        start = max(timestamp(row.not_before), timestamp(row.testing_start))
+        end = min(timestamp(row.expires_at), timestamp(row.testing_end))
+    except WireRefused:
+        return "unavailable"
+    if start >= end:
+        return "unavailable"
+    if observed >= end:
+        return "expired"
+    if observed < start:
+        return "upcoming"
+    return "registered"
+
+
+def _observe_registered_approvals(db, owner, program_id, linked):
+    observed = datetime.now(timezone.utc)
+    states = {}
+    for row in db.query(
+        ManagedApproval.id, ManagedApproval.job_id, ManagedApproval.revoked, ManagedApproval.issued,
+        ManagedApproval.context["not_before"].as_string().label("not_before"),
+        ManagedApproval.context["expires_at"].as_string().label("expires_at"),
+        ManagedApproval.context["testing_start"].as_string().label("testing_start"),
+        ManagedApproval.context["testing_end"].as_string().label("testing_end"),
+        ManagedContract.ordinal, ManagedContract.consumed,
+    ).outerjoin(ManagedContract, (ManagedContract.approval_record_id == ManagedApproval.id)
+                & (ManagedContract.job_id == ManagedApproval.job_id)).filter(
+        ManagedApproval.owner == owner, ManagedApproval.engagement_id == program_id,
+        ManagedApproval.id.in_([job.managed_approval_id for job, _ in linked]),
+    ):
+        states[(row.id, row.job_id)] = _approval_observation(row, observed)
+    for job, item in linked:
+        item["managed_approval"] = {"state": states.get((job.managed_approval_id, job.id), "unavailable"),
+                                    "observed_at": observed.isoformat()}
+
+
 @router.get("/engagements/{program_id}/jobs")
 def list_jobs(
     program_id: str,
@@ -691,9 +733,13 @@ def list_jobs(
     owner = current_user["github_id"]
     if (current_user.get("auth_method") == "local" and current_user.get("scope") == "full"
             and engagement.owner_github_id == owner):
-        eligible = [item for job, item in zip(jobs, serialized) if job.owner_github_id == owner
-                    and job.status == "pending" and job.tool_type == _VARDRGATE
-                    and job.authorization_contract_required and job.managed_approval_id is None]
+        pending = [(job, item) for job, item in zip(jobs, serialized) if job.owner_github_id == owner
+                   and job.status == "pending" and job.tool_type == _VARDRGATE
+                   and (job.authorization_contract_required or job.managed_approval_id)]
+        linked = [(job, item) for job, item in pending if job.managed_approval_id]
+        if linked:
+            _observe_registered_approvals(db, owner, program_id, linked)
+        eligible = [item for job, item in pending if job.managed_approval_id is None]
         if eligible:
             enabled = getattr(request.app.state, "managed_worker_enabled", False)
             bindings = _active_contact_bindings(db, owner) if enabled else []

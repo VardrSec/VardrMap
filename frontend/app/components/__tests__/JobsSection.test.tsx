@@ -119,6 +119,35 @@ describe("JobsSection", () => {
     }
   });
 
+  it.each([
+    ["registered", "Map has a signed approval registered for this job."],
+    ["expired", "The signed approval window for this job has expired."],
+    ["revoked", "The signed approval for this job was revoked."],
+    ["upcoming", "The signed approval window for this job has not opened."],
+    ["issued", "Map already issued an execution contract for this job."],
+    ["consumed", "The execution contract for this job has already been consumed."],
+    ["unavailable", "Map could not verify the linked approval for this job."],
+  ])("shows the observed %s approval without a review or launch action", async (state, message) => {
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+    try {
+      const job = { ...NEW_JOB, id: "e27e983a-4bb4-45b5-9df2-e4a22d115a33", program_id: PROGRAM_ID,
+        tool_type: "vardrgate_api_test", authorization_contract_required: true,
+        local_review_installations: ["c".repeat(64)],
+        managed_approval: { state, observed_at: "2026-12-07T10:00:00+00:00" } };
+      const { authFetch } = renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { routes: {
+        ...BASE_ROUTES, [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [job] } },
+      } });
+      await userEvent.click(await screen.findByRole("row", { name: /gate|api assessment/i }));
+      expect(await screen.findByText(message)).toBeVisible();
+      expect(screen.queryByRole("link", { name: /open unsigned review/i })).toBeNull();
+      expect(authFetch.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
+    } finally {
+      env.restore();
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
+  });
+
   it("reads the selected job receipt and requires Runner confirmation before reporting termination", async () => {
     localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
     const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
