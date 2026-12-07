@@ -278,8 +278,9 @@ def test_read_retained_managed_attempt(client, program_id, auth_headers, other_h
         assert response.headers["cache-control"] == "no-store"
         assert response.json() == {**ordinary, "managed_attempt_id": attempt}
         from managed_wire import digest
-        binding = "b" * 64
-        contact = ApiKey(github_id=execution.owner, scope="contact", key_hash="c" * 64, installation_binding=binding)
+        binding = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        contact = ApiKey(github_id=execution.owner, scope="contact", key_hash=hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
+                         installation_binding=binding)
         db.add(contact)
         db.commit()
         recovery = client.get(url, headers=auth_headers).json()["journal_recovery"]
