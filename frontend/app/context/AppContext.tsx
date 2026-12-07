@@ -6,7 +6,7 @@ import { AppAction, AppState, appReducer, initialState } from "./appReducer";
 import { API_URL, authenticatedOptions, getFrontendSession, hasWorkspaceSession } from "../auth-client";
 
 const SESSION_EXPIRED_MESSAGE = "Session expired. Please sign in again.";
-class SessionExpiredError extends Error {}
+export class SessionExpiredError extends Error {}
 
 // Defensively coerce every field so components never have to deal with undefined
 // coming from the API — e.g. a missing recon_count just becomes 0.

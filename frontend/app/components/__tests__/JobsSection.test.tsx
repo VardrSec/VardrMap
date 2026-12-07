@@ -10,6 +10,7 @@ jest.mock("../jobs/Bridge", () => ({ __esModule: true, default: ({runnerOnline, 
 
 import { makeAuthFetch, mockResponse, renderWithApp } from "../../../test-utils/renderWithApp";
 import JobsSection from "../JobsSection";
+import { SessionExpiredError } from "../../context/AppContext";
 
 const PROGRAM_ID = "prog-1";
 
@@ -132,6 +133,34 @@ describe("JobsSection", () => {
     expect(authFetch).toHaveBeenCalledWith(path, { cache: "no-store" });
     expect(authFetch.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
     localStorage.removeItem("vardrmap:jobs:prefs");
+  });
+
+  it.each([
+    [new SessionExpiredError(), "Sign in again to check execution status."],
+    [new TypeError("Failed to fetch"), "Could not reach Map to check execution status."],
+    [403, "Access to the execution receipt was denied."],
+    [404, "No execution receipt available for this job."],
+    [503, "Map could not provide the execution receipt (HTTP 503)."],
+  ] as const)("reports a receipt lookup fault independently of Runner for %s", async (fault, message) => {
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const routes = makeAuthFetch({
+      ...BASE_ROUTES,
+      [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [NEW_JOB] } },
+    });
+    const authFetch = async (path: string, init?: RequestInit) => {
+      if (path !== `/jobs/${NEW_JOB.id}/execution`) return routes(path, init);
+      if (typeof fault === "number") return mockResponse({ ok: false, status: fault });
+      throw fault;
+    };
+    try {
+      renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { overrides: { authFetch } });
+      await userEvent.click(await screen.findByRole("row", { name: /nuclei/i }));
+      await userEvent.click(await screen.findByRole("button", { name: "Check execution status" }));
+      expect(await screen.findByRole("status")).toHaveTextContent(message);
+      expect(screen.queryByRole("link", { name: /Check local evidence/ })).toBeNull();
+    } finally {
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
   });
 
   it("clears previous Runner contact when a later poll fails", async () => {
