@@ -660,16 +660,27 @@ def preview_job(
     }
 
 
+def _active_contact_bindings(db, owner):
+    contacts = db.query(ApiKey.installation_binding).filter(
+        ApiKey.github_id == owner, ApiKey.scope == "contact", ApiKey.revoked_at.is_(None),
+        ApiKey.installation_binding.isnot(None),
+    ).distinct().order_by(ApiKey.installation_binding).all()
+    return [binding for (binding,) in contacts if re.fullmatch(r"[0-9a-f]{64}", binding)]
+
+
 @router.get("/engagements/{program_id}/jobs")
 def list_jobs(
     program_id: str,
+    request: Request,
+    response: Response,
     status: Optional[Literal["pending", "running", "done", "failed"]] = None,
     limit: Optional[int] = Query(default=None, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    get_engagement_or_404(program_id, current_user, db)
+    control.no_store(response)
+    engagement = get_engagement_or_404(program_id, current_user, db)
     query = db.query(ScanJob).filter(ScanJob.program_id == program_id)
     if status:
         query = query.filter(ScanJob.status == status)
@@ -677,6 +688,19 @@ def list_jobs(
     # Omitting limit preserves the existing job board's complete list.
     jobs = query.order_by(ScanJob.created_at.desc(), ScanJob.id).offset(offset).limit(limit).all()
     serialized = [serialize_job(j, omit_config=current_user.get("scope") == "runner") for j in jobs]
+    owner = current_user["github_id"]
+    if (current_user.get("auth_method") == "local" and current_user.get("scope") == "full"
+            and engagement.owner_github_id == owner):
+        eligible = [item for job, item in zip(jobs, serialized) if job.owner_github_id == owner
+                    and job.status == "pending" and job.tool_type == _VARDRGATE
+                    and job.authorization_contract_required and job.managed_approval_id is None]
+        if eligible:
+            enabled = getattr(request.app.state, "managed_worker_enabled", False)
+            bindings = _active_contact_bindings(db, owner) if enabled else []
+            for item in eligible:
+                item["local_review_installations"] = bindings
+                if not enabled:
+                    item["managed_review_disabled"] = True
     return {"jobs": serialized, "total": total, "limit": limit, "offset": offset}
 
 
@@ -1056,11 +1080,7 @@ def execution_status(job_id: str, current_user: dict = Depends(get_current_user)
             .scalar())
         if attempt_id and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", attempt_id):
             receipt["managed_attempt_id"] = attempt_id
-            contacts = db.query(ApiKey.installation_binding).filter(
-                ApiKey.github_id == execution.owner, ApiKey.scope == "contact", ApiKey.revoked_at.is_(None),
-                ApiKey.installation_binding.isnot(None),
-            ).distinct().order_by(ApiKey.installation_binding).all()
-            installations = [binding for (binding,) in contacts if re.fullmatch(r"[0-9a-f]{64}", binding)]
+            installations = _active_contact_bindings(db, execution.owner)
             if installations:
                 receipt["journal_recovery"] = {
                     "installations": installations, "engagement_id": job.program_id,

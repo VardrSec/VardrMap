@@ -58,6 +58,9 @@ function mapToUI(job: ScanJob): ScanJobUI {
     source:    job.target_source,
     config:    job.config,
     assessment: job.assessment,
+    localReview: Array.isArray(job.local_review_installations)
+      ? { engagementId: job.program_id, installations: job.local_review_installations, disabled: job.managed_review_disabled === true }
+      : undefined,
     requiresManagedAuthorization: job.authorization_contract_required === true,
     status:    job.status as ScanJobUI["status"],
     targets:   0,
