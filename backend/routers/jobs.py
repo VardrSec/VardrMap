@@ -28,6 +28,7 @@ from deps import (
     get_current_user,
     get_engagement_or_404,
     log_action,
+    require_engagement_owner,
     require_full_scope,
     require_member_write,
 )
@@ -724,14 +725,15 @@ def _requestable_tool(job):
 
 
 @router.post("/engagements/{program_id}/jobs/{job_id}/run-request")
-def request_job_run(program_id: str, job_id: str, current_user: dict = Depends(get_current_user),
+def request_job_run(program_id: str, job_id: str, current_user: dict = Depends(require_full_scope),
                     db: Session = Depends(get_db)):
     owner = current_user["github_id"]
-    if current_user.get("auth_method") != "local" or current_user.get("scope") != "full":
-        raise HTTPException(403, "Sign in as the installation owner to request a run")
     engagement = get_engagement_or_404(program_id, current_user, db)
+    require_engagement_owner(engagement, current_user)
+    if current_user.get("auth_method") != "local":
+        raise HTTPException(403, "Sign in as the installation owner to request a run")
     job = db.query(ScanJob).filter_by(id=job_id, program_id=program_id, owner_github_id=owner).with_for_update().first()
-    if engagement.owner_github_id != owner or job is None:
+    if job is None:
         raise HTTPException(404, "Job unavailable")
     if not _requestable_tool(job):
         raise HTTPException(409, "This tool has no supported Full run profile")

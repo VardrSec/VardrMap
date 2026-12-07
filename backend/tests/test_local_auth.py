@@ -89,7 +89,6 @@ def test_owner_run_request_is_idempotent_and_never_changes_execution(local_setup
         db.add(ApiKey(id=str(uuid.uuid4()), github_id=owner, scope="full", key_hash=hashlib.sha256(token.encode()).hexdigest()))
         db.commit()
     bearer = {"Authorization": "Bearer " + token}
-    assert client.post("/engagements/fixture/jobs/fixture/run-request", headers=bearer).status_code == 403
     assert login(client).status_code == 200
     headers = csrf_headers(client)
     eng, job_id = str(uuid.uuid4()), str(uuid.uuid4())
@@ -102,6 +101,7 @@ def test_owner_run_request_is_idempotent_and_never_changes_execution(local_setup
         db.commit()
         root = f"/engagements/{eng}/jobs"
         path = f"{root}/{job_id}/run-request"
+        assert client.post(path, headers=bearer).status_code == 403
         assert client.get(root).json()["jobs"][0]["run_requested_at"] is None
         assert client.post(path).status_code == 403
         job.status = "done"
