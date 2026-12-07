@@ -96,6 +96,30 @@ describe("JobsSection", () => {
     localStorage.removeItem("vardrmap:jobs:prefs");
   });
 
+  it.each([false, true])("records an explicit request only for the selected job (managed=%s)", async managed => {
+    const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    try {
+      const id = "e27e983a-4bb4-45b5-9df2-e4a22d115a33";
+      const path = `/engagements/${PROGRAM_ID}/jobs/${id}/run-request`;
+      const job = { ...NEW_JOB, id, tool_type: managed ? "vardrgate_api_test" : "httpx",
+        authorization_contract_required: managed, run_requested_at: null };
+      const { authFetch } = renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { routes: {
+        ...BASE_ROUTES, [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [job] } },
+        [`POST ${path}`]: { body: { job_id: id, requested_at: "2026-12-07T10:00:00+00:00" } },
+      } });
+      await userEvent.click(await screen.findByRole("row", { name: managed ? /gate|api assessment/i : /httpx/i }));
+      expect(authFetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+      await userEvent.click(await screen.findByRole("button", { name: "Request run" }));
+      expect(await screen.findByText(/^Run requested /)).toBeVisible();
+      expect(screen.queryByRole("button", {name: "Request run"})).toBeNull();
+      expect(authFetch.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")).toEqual([[path, {method: "POST"}]]);
+    } finally {
+      env.restore();
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
+  });
+
   it("offers only an installation-bound unsigned review for the selected pending managed job", async () => {
     localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
     const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });

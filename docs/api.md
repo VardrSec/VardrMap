@@ -1239,6 +1239,10 @@ Queue an ordered chain of jobs where each stage waits on the previous one. The U
 ```
 Jobs are returned in stage order; the first has `depends_on: null`, each subsequent one depends on the prior job's id.
 
+### `POST /engagements/{program_id}/jobs/{job_id}/run-request`
+
+The signed-in local owner of both the engagement and job can record a request for a pending job with a supported Full profile. The request requires the session CSRF token. It returns `job_id` and the UTC `requested_at` timestamp. Repeating the request returns the same receipt. Local approval and execution remain separate steps.
+
 ### `POST /engagements/{program_id}/jobs/preview`
 Dry-run: resolve the target list a job would run against **without queuing anything**. Lets the Composer confirm intent before launching ("about to scan 4,000 hosts?").
 

@@ -239,6 +239,7 @@ export type ManagedApprovalObservation = {
 
 export type ScanJob = {
   managed_approval?: ManagedApprovalObservation;
+  run_requested_at?: string | null;
   local_review_installations?: string[];
   managed_review_disabled?: boolean;
   authorization_contract_required?: boolean;
@@ -280,6 +281,7 @@ export type ScanJobUI = {
   localReview?: { engagementId: string; installations: string[]; disabled: boolean };
   requiresManagedAuthorization?: boolean;
   managedApproval?: ManagedApprovalObservation;
+  runRequestedAt?: string | null;
   id: string;
   tool: string;
   source: string;
