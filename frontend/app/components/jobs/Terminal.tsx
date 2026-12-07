@@ -154,6 +154,7 @@ type TerminalProps = {
   onClose: () => void;
   onRetry: (id: string) => void;
   onCancel: (id: string) => void;
+  onRequestRun: (id: string) => void;
   onDelete: (id: string) => void;
 };
 
@@ -167,7 +168,7 @@ const TOOL_TO_REVIEW_TAB: Record<string, string> = {
   nmap:      "services", // jobs queued before Nmap left the supported toolkit
 };
 
-export default function Terminal({ job, accent, onClose, onRetry, onCancel, onDelete }: TerminalProps) {
+export default function Terminal({ job, accent, onClose, onRetry, onCancel, onRequestRun, onDelete }: TerminalProps) {
   const { authFetch, navigate, dispatch } = useAppContext();
   // Cache tagged with jobId — stale cache from a previous job never renders
   const [eventsCache, setEventsCache] = useState<{ jobId: string; events: JobEvent[] } | null>(null);
@@ -277,6 +278,13 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onDe
           <p>{APPROVAL_STATUS[job.managedApproval.state] ?? APPROVAL_STATUS.unavailable}</p>
           <p>Checked {new Date(job.managedApproval.observed_at).toLocaleString()}.</p>
           {job.managedApproval.state === "registered" && <p>Execution still requires current local grants and worker checks.</p>}
+        </div>
+      )}
+      {process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full" && job.runRequestedAt !== undefined && (
+        <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
+          {job.runRequestedAt ? <p>Run requested {new Date(job.runRequestedAt).toLocaleString()}.</p> :
+            job.status === "pending" && <button className="mr-3 underline" onClick={() => onRequestRun(job.id)}>Request run</button>}
+          <span>Map records the request. Approval and launch take place on the installation.</span>
         </div>
       )}
       <ExecutionStatus key={job.id} jobId={job.id} />

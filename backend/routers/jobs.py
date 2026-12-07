@@ -2,12 +2,13 @@ import hashlib
 import json
 import re
 import secrets
+from uuid import NAMESPACE_URL, uuid5
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import exists, or_
+from sqlalchemy import exists, or_, text
 from sqlalchemy.orm import Session, aliased
 
 import assessments
@@ -33,6 +34,7 @@ from deps import (
 from limiter import limiter
 from models import (
     ApiKey,
+    AuditLog,
     AuthorizationTestCase,
     Engagement,
     Evidence,
@@ -710,6 +712,49 @@ def _observe_registered_approvals(db, owner, program_id, linked):
                                     "observed_at": observed.isoformat()}
 
 
+# Recording a request has no execution side effects. Runner never consumes this audit record.
+def _run_request_id(job_id):
+    return str(uuid5(NAMESPACE_URL, f"urn:vardrmap:job-run-request:{job_id}"))
+
+
+def _requestable_tool(job):
+    if job.authorization_contract_required or job.managed_approval_id:
+        return job.tool_type == _VARDRGATE
+    return job.tool_type in _VALID_TOOLS and job.tool_type not in {"nmap", "nuclei"}
+
+
+@router.post("/engagements/{program_id}/jobs/{job_id}/run-request")
+def request_job_run(program_id: str, job_id: str, current_user: dict = Depends(get_current_user),
+                    db: Session = Depends(get_db)):
+    owner = current_user["github_id"]
+    if current_user.get("auth_method") != "local" or current_user.get("scope") != "full":
+        raise HTTPException(403, "Sign in as the installation owner to request a run")
+    engagement = get_engagement_or_404(program_id, current_user, db)
+    job = db.query(ScanJob).filter_by(id=job_id, program_id=program_id, owner_github_id=owner).with_for_update().first()
+    if engagement.owner_github_id != owner or job is None:
+        raise HTTPException(404, "Job unavailable")
+    if not _requestable_tool(job):
+        raise HTTPException(409, "This tool has no supported Full run profile")
+
+    request_id = _run_request_id(job_id)
+    # The pending check and insert are one statement on SQLite as well as PostgreSQL.
+    # A stable primary key makes retrying a lost reply safe.
+    db.execute(text("""
+        INSERT INTO audit_logs (id, github_id, action, resource_type, resource_id, program_id, timestamp)
+        SELECT :rid, owner_github_id, 'request_run', 'scan_job', id, program_id, :requested
+        FROM scan_jobs WHERE id = :job AND program_id = :program AND owner_github_id = :owner AND status = 'pending'
+        ON CONFLICT (id) DO NOTHING
+    """), {"rid": request_id, "owner": owner, "program": program_id, "job": job_id,
+           "requested": datetime.now(timezone.utc).replace(tzinfo=None)})
+    record = db.query(AuditLog).filter_by(id=request_id, action="request_run", resource_type="scan_job",
+                                          resource_id=job_id, program_id=program_id, github_id=owner).one_or_none()
+    if record is None:
+        raise HTTPException(409, "Only a pending job can receive a new run request")
+    receipt = {"job_id": job_id, "requested_at": record.timestamp.replace(tzinfo=timezone.utc).isoformat()}
+    db.commit()
+    return receipt
+
+
 @router.get("/engagements/{program_id}/jobs")
 def list_jobs(
     program_id: str,
@@ -733,6 +778,17 @@ def list_jobs(
     owner = current_user["github_id"]
     if (current_user.get("auth_method") == "local" and current_user.get("scope") == "full"
             and engagement.owner_github_id == owner):
+        owned = [(job, item) for job, item in zip(jobs, serialized) if job.owner_github_id == owner and _requestable_tool(job)]
+        if owned:
+            requested = dict(db.query(AuditLog.resource_id, AuditLog.timestamp).filter(
+                AuditLog.id.in_([_run_request_id(job.id) for job, _ in owned]), AuditLog.github_id == owner,
+                AuditLog.program_id == program_id, AuditLog.resource_type == "scan_job", AuditLog.action == "request_run",
+            ).all())
+            for job, item in owned:
+                if job.id in requested:
+                    item["run_requested_at"] = requested[job.id].replace(tzinfo=timezone.utc).isoformat()
+                elif job.status == "pending":
+                    item["run_requested_at"] = None
         pending = [(job, item) for job, item in zip(jobs, serialized) if job.owner_github_id == owner
                    and job.status == "pending" and job.tool_type == _VARDRGATE
                    and (job.authorization_contract_required or job.managed_approval_id)]

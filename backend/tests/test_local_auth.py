@@ -78,6 +78,59 @@ def csrf_headers(client):
     return {"Origin": ORIGIN, "X-CSRF-Token": result.json()["csrfToken"]}
 
 
+@pytest.mark.parametrize("tool,managed", [("httpx", False), ("vardrgate_api_test", True)])
+def test_owner_run_request_is_idempotent_and_never_changes_execution(local_setup, tool, managed):
+    from models import AuditLog
+
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    token = "vmap_" + secrets.token_urlsafe(32)
+    with sessions() as db:
+        db.add(ApiKey(id=str(uuid.uuid4()), github_id=owner, scope="full", key_hash=hashlib.sha256(token.encode()).hexdigest()))
+        db.commit()
+    bearer = {"Authorization": "Bearer " + token}
+    assert client.post("/engagements/fixture/jobs/fixture/run-request", headers=bearer).status_code == 403
+    assert login(client).status_code == 200
+    headers = csrf_headers(client)
+    eng, job_id = str(uuid.uuid4()), str(uuid.uuid4())
+    with sessions() as db:
+        db.add(Engagement(id=eng, owner_github_id=owner, name="Request fixture"))
+        db.commit()
+        job = ScanJob(id=job_id, program_id=eng, owner_github_id=owner, status="pending",
+                      tool_type=tool, target_source="scope", authorization_contract_required=managed)
+        db.add(job)
+        db.commit()
+        root = f"/engagements/{eng}/jobs"
+        path = f"{root}/{job_id}/run-request"
+        assert client.get(root).json()["jobs"][0]["run_requested_at"] is None
+        assert client.post(path).status_code == 403
+        job.status = "done"
+        db.commit()
+        assert client.post(path, headers=headers).status_code == 409
+        job.status, job.tool_type = "pending", "nmap"
+        db.commit()
+        assert client.post(path, headers=headers).status_code == 409
+        job.tool_type, job.authorization_contract_required = "httpx", True
+        db.commit()
+        assert client.post(path, headers=headers).status_code == 409
+        job.authorization_contract_required = managed
+        job.tool_type, job.owner_github_id = tool, "other"
+        db.commit()
+        assert client.post(path, headers=headers).status_code == 404
+        assert "run_requested_at" not in client.get(root).json()["jobs"][0]
+        job.owner_github_id = owner
+        db.commit()
+        assert db.query(AuditLog).filter_by(action="request_run").count() == 0
+        reply = client.post(path, headers=headers)
+        assert reply.status_code == 200 and reply.json()["job_id"] == job_id
+        assert client.post(path, headers=headers).json() == reply.json()
+        assert client.get(root).json()["jobs"][0]["run_requested_at"] == reply.json()["requested_at"]
+        db.refresh(job)
+        assert job.status == "pending" and job.managed_approval_id is None and job.upload_token_hash is None
+        assert db.query(ManagedApproval).count() == db.query(ManagedContract).count() == db.query(JobExecution).count() == 0
+        assert db.query(AuditLog).filter_by(action="request_run", github_id=owner, resource_id=job_id, program_id=eng).count() == 1
+
+
 def test_pending_job_observes_only_its_owners_exact_retained_approval(local_setup):
     client, sessions = local_setup
     owner = initialize(sessions)

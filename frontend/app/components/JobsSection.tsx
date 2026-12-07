@@ -63,6 +63,7 @@ function mapToUI(job: ScanJob): ScanJobUI {
       : undefined,
     requiresManagedAuthorization: job.authorization_contract_required === true,
     managedApproval: job.managed_approval,
+    runRequestedAt: job.run_requested_at,
     status:    job.status as ScanJobUI["status"],
     targets:   0,
     progress,
@@ -346,6 +347,25 @@ export default function JobsSection({
     } catch { flash("Failed to delete profile."); }
   }
 
+  async function requestRun(id: string) {
+    try {
+      const response = await authFetch(`/engagements/${engagementId}/jobs/${id}/run-request`, { method: "POST" });
+      if (!response.ok) {
+        flash(response.status === 409 ? "This job can no longer receive a run request." : "Run request unconfirmed. Refresh Jobs to check.");
+        await loadJobs();
+        return;
+      }
+      const receipt = await response.json();
+      if (receipt.job_id !== id || typeof receipt.requested_at !== "string" || !Number.isFinite(Date.parse(receipt.requested_at))) {
+        flash("Run request unconfirmed. Refresh Jobs to check.");
+        return;
+      }
+      setJobs(previous => previous.map(job => job.id === id ? { ...job, runRequestedAt: receipt.requested_at } : job));
+    } catch {
+      flash("Run request unconfirmed. Refresh Jobs to check.");
+    }
+  }
+
   async function cancel(id: string) {
     try {
       const res = await authFetch(`/jobs/${id}`, {
@@ -515,6 +535,7 @@ export default function JobsSection({
               onClose={() => pref("showTerminal", false)}
               onRetry={retry}
               onCancel={cancel}
+              onRequestRun={requestRun}
               onDelete={deleteJob}
             />
           ) : (
