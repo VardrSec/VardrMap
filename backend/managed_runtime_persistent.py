@@ -37,9 +37,10 @@ class Persistent:
 
     @staticmethod
     def public(row, *, initial_limits=None):
-        retained = (
-            row.admission_snapshot["limits"] if initial_limits is None else initial_limits
-        )
+        retained = initial_limits
+        if retained is None:
+            snapshot = row.admission_snapshot
+            retained = {} if snapshot is None else snapshot["limits"]
         require(type(retained) is dict, "runtime_admission_changed")
         selected = {"selected_job_id": retained["selected_job_id"]} if "selected_job_id" in retained else {}
         payload = {
