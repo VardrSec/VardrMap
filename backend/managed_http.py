@@ -164,6 +164,10 @@ def _pending(service, db, request, body, runtimes=None):
                 ManagedApproval.revision == Engagement.managed_authority_revision,
             )
         )
+        if presence is not None:
+            selected_job = presence.admission_snapshot["limits"].get("selected_job_id")
+            if selected_job is not None:
+                query = query.filter(ScanJob.id == selected_job, ManagedApproval.issued == 0)
         if body.after is not None:
             query = query.filter(ScanJob.id > body.after)
         rows = query.order_by(ScanJob.id).limit(body.limit + 1).all()

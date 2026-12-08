@@ -36,7 +36,12 @@ class Persistent:
         require(self.r.persistent_enabled is True, "persistent_runtime_inactive")
 
     @staticmethod
-    def public(row):
+    def public(row, *, initial_limits=None):
+        retained = (
+            row.admission_snapshot["limits"] if initial_limits is None else initial_limits
+        )
+        require(type(retained) is dict, "runtime_admission_changed")
+        selected = {"selected_job_id": retained["selected_job_id"]} if "selected_job_id" in retained else {}
         payload = {
             "schema": "vardr.worker-admission/3",
             "runtime_id": row.id,
@@ -52,6 +57,7 @@ class Persistent:
                 if row.max_attempts is not None
                 else None,
                 "idle_timeout_seconds": row.idle_timeout_seconds,
+                **selected,
             },
             "reporting_authority": dict(REPORTING),
         }
@@ -79,15 +85,19 @@ class Persistent:
         )
         fingerprint(row.capability_sha256)
         fingerprint(row.principal_sha256)
-        limits(Persistent.public(row)["limits"])
+        require(
+            type(row.admission_snapshot) is dict and "limits" in row.admission_snapshot,
+            "runtime_admission_changed",
+        )
+        expected = Persistent.public(row)
+        limits(expected["limits"])
         integer(row.last_sequence, 0, MAX_SEQUENCE)
         require(
             row.head_sequence == (row.last_sequence or None), "runtime_head_changed"
         )
         cursor(row.last_sequence, row.active_sequence)
         require(
-            type(row.admission_snapshot) is dict
-            and canonical(row.admission_snapshot) == canonical(Persistent.public(row))
+            canonical(row.admission_snapshot) == canonical(expected)
             and row.admission_sha256 == row.admission_snapshot["admission_sha256"],
             "runtime_admission_changed",
         )
@@ -140,6 +150,8 @@ class Persistent:
             )
             require(previous is not None, "runtime_history_incomplete")
         binding = self.finite.binding(row, attempt)
+        selected_job = row.admission_snapshot["limits"].get("selected_job_id")
+        require(selected_job is None or binding["job_id"] == selected_job, "runtime_job_selection")
         retained = (
             attempt.released_at,
             attempt.terminal_receipt,
@@ -270,6 +282,9 @@ class Persistent:
             )
             maximum = selected_limits["max_attempts"]
             maximum = sequence(maximum, 1) if maximum is not None else None
+            if "selected_job_id" in selected_limits:
+                require(actor["auth_method"] == "local_session", "local_owner_required")
+                self.issuer.require_selected_runtime(db, enrollment.id, runtime_id)
             if row is None:
                 row = ManagedRuntime(
                     id=runtime_id,
@@ -297,7 +312,7 @@ class Persistent:
                     last_sequence=0,
                     head_sequence=None,
                 )
-                row.admission_snapshot = self.public(row)
+                row.admission_snapshot = self.public(row, initial_limits=selected_limits)
                 row.admission_sha256 = row.admission_snapshot["admission_sha256"]
                 db.add(row)
             else:
@@ -313,9 +328,7 @@ class Persistent:
                     and row.runtime_sha256 == sha
                     and row.identity == identity
                     and row.capability_sha256 == capability_sha256
-                    and row.max_attempts == maximum
-                    and row.idle_timeout_seconds
-                    == selected_limits["idle_timeout_seconds"],
+                    and row.admission_snapshot["limits"] == selected_limits,
                     "runtime_registration_changed",
                 )
             db.flush()
@@ -358,6 +371,11 @@ class Persistent:
                 "runtime_claim_binding",
             )
             self.admitted(row)
+            selected_job = row.admission_snapshot["limits"].get("selected_job_id")
+            require(
+                selected_job is None or (job.id == selected_job and approval.issued == 0),
+                "runtime_job_selection",
+            )
             head = self.checked(db, row)
             idle_end = (
                 (head.released_at if head else row.registered_at)
@@ -396,7 +414,8 @@ class Persistent:
             return associate
 
         return self.issuer.claim(
-            db, request, job_id=job_id, body=body, on_claim=prepare
+            db, request, job_id=job_id, body=body, on_claim=prepare,
+            selected_runtime_id=runtime_id,
         )
 
     def release_ack(self, row, attempt):

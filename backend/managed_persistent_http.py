@@ -33,6 +33,7 @@ class LimitsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     max_attempts: Sequence | None
     idle_timeout_seconds: Annotated[int, Field(strict=True, ge=1, le=86400)] | None
+    selected_job_id: Annotated[str, Field(strict=True, pattern=r"^[A-Za-z0-9_-]{1,128}$")] | None = None
 
 
 class ReportingInput(BaseModel):
