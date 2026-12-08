@@ -6,7 +6,7 @@ import SourceCodeLink from "./SourceCodeLink";
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { timestamp } from "../lib/platformStatus";
-import { ApiKey } from "../types";
+import { ApiKey, type ContactOperation } from "../types";
 import { useAppContext } from "../context/AppContext";
 import { Panel, Input, PrimaryButton, DangerButton, SectionHeader } from "./ui";
 import { VARDRGATE_VERSION, vardrgateUnixInstallCommand, vardrgateWindowsInstallCommand } from "../lib/vardrgateInstall";
@@ -266,11 +266,7 @@ export default function SettingsSection() {
                   {key.created_at && <p>Credential created {new Date(key.created_at).toLocaleString()}</p>}
                   <p>Label {key.label}</p><p>Owner {key.owner}</p><p>Installation {key.installation_binding}</p><p>Key {key.id}</p>
                 </details>
-                {key.operation && <p>{key.operation.stage === "activated"
-                  ? "Replacement active. Host cleanup awaits confirmation."
-                  : key.operation.stage === "verified" ? "Replacement contact verified. Awaiting host activation."
-                  : key.operation.stage === "staged" ? "Replacement staged. Awaiting authenticated contact."
-                  : "Awaiting owner sign-in on the installation host."}</p>}
+                {key.operation && <p>{contactOperationStatus(key.operation, checkedAt)}</p>}
                 {key.operation && key.operation.binding === key.installation_binding
                   && /^[0-9a-f]{64}$/.test(key.operation.binding)
                   && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(key.operation.id)
@@ -503,6 +499,19 @@ export default function SettingsSection() {
       </Panel>
     </div>
   );
+}
+
+function contactOperationStatus(operation: ContactOperation, checkedAt: number) {
+  if (operation.stage === "activated") return "Replacement active. Host cleanup awaits confirmation.";
+  const expires = timestamp(operation.expires_at);
+  if (!Number.isFinite(expires)) return "Contact request expiration unknown.";
+  if (expires <= checkedAt) return "Contact request expired. Start a new request to continue.";
+  switch (operation.stage) {
+    case "verified": return "Replacement contact verified. Awaiting host activation.";
+    case "staged": return "Replacement staged. Awaiting authenticated contact.";
+    case "requested": return "Awaiting owner sign-in on the installation host.";
+    default: return "Contact request status unknown.";
+  }
 }
 
 function contactStatus(key: ApiKey, checkedAt: number) {

@@ -317,7 +317,8 @@ of the host-generated secret). Cookie authentication requires the verified origi
 and CSRF token. The response contains the key ID, binding, owner and scope.
 Identical retries return the same identity. A conflicting or revoked binding
 returns 409. Explicit reconnection includes the exact revoked `predecessor` ID,
-a new ID and a fresh verifier.
+a new ID and a fresh verifier. Sign in on the host after the latest revocation
+and submit the replacement within 15 minutes of sign-in.
 
 ### `GET /auth/apikeys/contact/{binding}`
 

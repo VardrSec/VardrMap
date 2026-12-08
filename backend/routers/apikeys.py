@@ -8,7 +8,6 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -85,7 +84,7 @@ def revoke_installation(binding: str, key_id: UUID, current_user=Depends(get_cur
     owner = _local_owner(current_user)
     rows = db.query(ApiKey).filter_by(github_id=owner, scope="contact", installation_binding=binding, id=str(key_id))
     # A stale confirmation must never revoke a different key.
-    if rows.update({**_clear_operation(), "revoked_at": func.coalesce(ApiKey.revoked_at, datetime.now(timezone.utc))},
+    if rows.update({**_clear_operation(), "revoked_at": datetime.now(timezone.utc)},
                    synchronize_session=False) != 1:
         raise HTTPException(404, "Installation unavailable")
     log_action(db, owner, "revoke", "installation", binding)
@@ -102,10 +101,11 @@ def get_contact_operation(operation: UUID, current_user=Depends(get_current_user
     return _operation(key)
 
 
-def _recent_host_sign_in(request, key, db):
+def _recent_host_sign_in(request, key, db, *, since=None):
     session = db.get(LocalSession, digest(request.cookies.get(COOKIE_NAME, "")))
     now = datetime.now(timezone.utc)
-    started = key.contact_expires.replace(tzinfo=timezone.utc) - timedelta(minutes=15)
+    started = since if since is not None else key.contact_expires - timedelta(minutes=15)
+    started = started.replace(tzinfo=timezone.utc)
     if (session is None or session.user_id != key.github_id or
             session.created_at.replace(tzinfo=timezone.utc) <= max(started, now - timedelta(minutes=15))):
         raise HTTPException(403, "Sign in again on the installation host")
@@ -197,17 +197,20 @@ def owned_contact(binding: str, current_user=Depends(get_current_user), db: Sess
 
 
 @router.post("/auth/apikeys/contact")
-def register_contact(payload: ContactRegistration, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+def register_contact(payload: ContactRegistration, request: Request, current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     if current_user.get("auth_method") != "local":
         raise HTTPException(403, "Sign in as the installation owner")
     owner = current_user["github_id"]
     key_id = str(payload.key_id)
     key = db.query(ApiKey).filter_by(installation_binding=payload.binding).with_for_update().first()
     if payload.predecessor and key is not None and key.id != key_id:
+        if key.github_id != owner or key.scope != "contact" or key.id != str(payload.predecessor) or key.revoked_at is None:
+            raise HTTPException(409, "Reconnect requires the exact revoked predecessor and a fresh credential")
+        _recent_host_sign_in(request, key, db, since=key.revoked_at)
         revoked = db.query(ApiKey).filter(
             ApiKey.id == str(payload.predecessor), ApiKey.scope == "contact",
             ApiKey.github_id == owner, ApiKey.installation_binding == payload.binding,
-            ApiKey.revoked_at.is_not(None), ApiKey.key_hash != payload.verifier,
+            ApiKey.revoked_at == key.revoked_at, ApiKey.key_hash != payload.verifier,
         )
         try:
             changed = revoked.update({**_clear_operation(), "id": key_id, "key_hash": payload.verifier, "revoked_at": None,
@@ -374,13 +377,14 @@ def revoke_api_key(
     ).first()
     if not key:
         raise HTTPException(status_code=404, detail="API key not found")
-    log_action(db, current_user["github_id"], "revoke", "apikey", key.id)
     if key.scope == "contact":
+        _local_owner(current_user)
         changed = db.query(ApiKey).filter_by(id=key_id, github_id=current_user["github_id"], scope="contact").update(
-            {**_clear_operation(), "revoked_at": key.revoked_at or datetime.now(timezone.utc)}, synchronize_session=False)
+            {**_clear_operation(), "revoked_at": datetime.now(timezone.utc)}, synchronize_session=False)
         if changed != 1:
             raise HTTPException(409, "Installation changed; refresh status")
     else:
         db.delete(key)
+    log_action(db, current_user["github_id"], "revoke", "apikey", key.id)
     db.commit()
     return {"message": "API key revoked"}

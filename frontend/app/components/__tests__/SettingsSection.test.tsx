@@ -84,6 +84,20 @@ describe("SettingsSection workflows", () => {
     expect(screen.getByText(/Execution requires separate owner authorization/)).toBeInTheDocument();
   });
 
+  it("shows an expired rotation without offering its host link", async () => {
+    process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION = "full";
+    const binding = "a".repeat(64);
+    const operation = { id: "00000000-0000-4000-8000-000000000001", binding,
+      stage: "verified", expires_at: "2020-01-01T00:00:00Z" };
+    renderWithApp(<SettingsSection />, { routes: { ...BASE_ROUTES,
+      "GET /auth/apikeys": { body: { keys: [{ id: "first", scope: "contact", installation_binding: binding, operation }] } },
+    } });
+    expect(await screen.findByText(/Contact request expired/)).toBeInTheDocument();
+    expect(screen.queryByText(/Awaiting host activation/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Continue on installation host" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rotate contact credential" })).toBeInTheDocument();
+  });
+
   it("revokes only the confirmed installation and shows the server's refreshed record", async () => {
     process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION = "full";
     const selected = { id: "second", scope: "contact", installation_binding: "b".repeat(64),
