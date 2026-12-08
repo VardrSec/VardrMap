@@ -142,8 +142,10 @@ export default function JobsSection({
       ]);
       if (jobsRes.ok) {
         const data = await jobsRes.json();
-        mapped = Array.isArray(data?.jobs) ? data.jobs.map((job: ScanJob) => mapToUI(job)) : [];
-        const incoming = mapped;
+        const incoming: ScanJobUI[] = Array.isArray(data?.jobs)
+          ? data.jobs.map((job: ScanJob) => mapToUI(job))
+          : [];
+        mapped = incoming;
         setJobs(previous => {
           const confirmed = new Map(previous.map(job => [job.id, job.runRequestedAt]));
           return incoming.map(job => {
