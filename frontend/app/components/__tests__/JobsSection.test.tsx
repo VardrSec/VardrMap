@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom";
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 jest.mock("react-markdown", () => ({ __esModule: true, default: ({ children }: { children: string }) => children }));
@@ -114,6 +114,91 @@ describe("JobsSection", () => {
       expect(await screen.findByText(/^Run requested /)).toBeVisible();
       expect(screen.queryByRole("button", {name: "Request run"})).toBeNull();
       expect(authFetch.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")).toEqual([[path, {method: "POST"}]]);
+    } finally {
+      env.restore();
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
+  });
+
+  it("keeps a confirmed request when an earlier Jobs poll returns", async () => {
+    const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    jest.useFakeTimers();
+    try {
+      const list = `/engagements/${PROGRAM_ID}/jobs`;
+      const request = `${list}/${NEW_JOB.id}/run-request`;
+      const job = { ...NEW_JOB, tool_type: "httpx", run_requested_at: null };
+      const snapshot = mockResponse({ body: { jobs: [job] } });
+      const routes = makeAuthFetch({ ...BASE_ROUTES, [`GET ${list}`]: { body: { jobs: [job] } } });
+      let resolvePoll!: (response: Response) => void;
+      const poll = new Promise<Response>(resolve => { resolvePoll = resolve; });
+      let resolveRequest!: (response: Response) => void;
+      const receipt = new Promise<Response>(resolve => { resolveRequest = resolve; });
+      let holdPoll = false;
+      const authFetch = jest.fn((path: string, init?: RequestInit) => {
+        if (path === request) return receipt;
+        if (path === list && holdPoll) return poll;
+        return routes(path, init);
+      });
+      renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { overrides: { authFetch } });
+      await act(async () => {});
+      fireEvent.click(screen.getByRole("row", { name: /httpx/i }));
+
+      holdPoll = true;
+      await act(async () => { jest.advanceTimersByTime(30000); });
+      expect(authFetch.mock.calls.filter(([path]) => path === list)).toHaveLength(2);
+
+      fireEvent.click(screen.getByRole("button", { name: "Request run" }));
+      const recording = screen.getByRole("button", { name: /Recording run request/ });
+      expect(recording).toBeDisabled();
+      fireEvent.click(recording);
+      expect(authFetch.mock.calls.filter(([path]) => path === request)).toEqual([[request, { method: "POST" }]]);
+
+      await act(async () => { resolveRequest(mockResponse({ body: { job_id: job.id, requested_at: "2026-12-07T10:00:00+00:00" } })); });
+      expect(screen.getByText(/^Run requested /)).toBeVisible();
+      await act(async () => { resolvePoll(snapshot); });
+      expect(screen.getByText(/^Run requested /)).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Request run" })).toBeNull();
+    } finally {
+      jest.useRealTimers();
+      env.restore();
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
+  });
+
+  it.each([true, false])("checks for a stored run request after a lost reply (stored=%s)", async stored => {
+    const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    try {
+      const list = `/engagements/${PROGRAM_ID}/jobs`;
+      const request = `${list}/${NEW_JOB.id}/run-request`;
+      const job = { ...NEW_JOB, tool_type: "vardrgate_api_test", authorization_contract_required: true,
+        managed_approval: { state: "consumed", observed_at: "2026-12-07T10:00:00+00:00" }, run_requested_at: null };
+      const routes = makeAuthFetch(BASE_ROUTES);
+      let recorded = false;
+      const authFetch = jest.fn(async (path: string, init?: RequestInit) => {
+        if (path === request) {
+          recorded = stored;
+          throw new TypeError("Failed to fetch");
+        }
+        if (path === list) return mockResponse({ body: { jobs: [{
+          ...job, run_requested_at: recorded ? "2026-12-07T10:00:01+00:00" : null,
+        }] } });
+        return routes(path, init);
+      });
+      renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { overrides: { authFetch } });
+      await userEvent.click(await screen.findByRole("row", { name: /gate|api assessment/i }));
+      await userEvent.click(screen.getByRole("button", { name: "Request run" }));
+
+      if (stored) {
+        expect(await screen.findByText(/^Run requested /)).toBeVisible();
+        expect(screen.queryByText(/Run request unconfirmed/)).toBeNull();
+      } else {
+        expect(await screen.findByText(/Run request unconfirmed/)).toBeVisible();
+        expect(screen.queryByText(/^Run requested /)).toBeNull();
+      }
+      expect(screen.getByText("The execution contract for this job has already been consumed.")).toBeVisible();
+      expect(authFetch.mock.calls.filter(([, init]) => init?.method && init.method !== "GET")).toEqual([[request, { method: "POST" }]]);
     } finally {
       env.restore();
       localStorage.removeItem("vardrmap:jobs:prefs");
