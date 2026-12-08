@@ -128,10 +128,12 @@ export default function JobsSection({
     return () => clearTimeout(id);
   }, [toast]);
 
+  const [runRequestsInFlight, setRunRequestsInFlight] = useState<ReadonlySet<string>>(() => new Set());
   const jobsRef = useRef<ScanJobUI[]>([]);
   useEffect(() => { jobsRef.current = jobs; }, [jobs]);
 
   const loadJobs = useCallback(async () => {
+    let mapped: ScanJobUI[] | undefined;
     try {
       const [jobsRes, statusRes, reconRes] = await Promise.all([
         authFetch(`/engagements/${engagementId}/jobs`),
@@ -140,10 +142,16 @@ export default function JobsSection({
       ]);
       if (jobsRes.ok) {
         const data = await jobsRes.json();
-        const mapped: ScanJobUI[] = Array.isArray(data?.jobs)
-          ? data.jobs.map((j: ScanJob) => mapToUI(j))
-          : [];
-        setJobs(mapped);
+        mapped = Array.isArray(data?.jobs) ? data.jobs.map((job: ScanJob) => mapToUI(job)) : [];
+        const incoming = mapped;
+        setJobs(previous => {
+          const confirmed = new Map(previous.map(job => [job.id, job.runRequestedAt]));
+          return incoming.map(job => {
+            const requestedAt = confirmed.get(job.id);
+            // A poll may have read the job before the immutable audit receipt was recorded.
+            return job.runRequestedAt === null && requestedAt ? { ...job, runRequestedAt: requestedAt } : job;
+          });
+        });
       }
       if (statusRes.ok) {
         setRunnerStatus(parseRunnerStatus(await statusRes.json()));
@@ -159,6 +167,7 @@ export default function JobsSection({
     } catch { setRunnerStatus(null); /* auth errors surfaced by authFetch */ } finally {
       setLoading(false);
     }
+    return mapped;
   }, [authFetch, engagementId]);
 
   const loadProfiles = useCallback(async () => {
@@ -348,21 +357,34 @@ export default function JobsSection({
   }
 
   async function requestRun(id: string) {
+    if (runRequestsInFlight.has(id)) return;
+    setRunRequestsInFlight(previous => new Set(previous).add(id));
     try {
-      const response = await authFetch(`/engagements/${engagementId}/jobs/${id}/run-request`, { method: "POST" });
-      if (!response.ok) {
-        flash(response.status === 409 ? "This job can no longer receive a run request." : "Run request unconfirmed. Refresh Jobs to check.");
-        await loadJobs();
-        return;
+      let conflict = false;
+      try {
+        const response = await authFetch(`/engagements/${engagementId}/jobs/${id}/run-request`, { method: "POST" });
+        conflict = response.status === 409;
+        if (response.ok) {
+          const receipt = await response.json();
+          const requestedAt = receipt?.requested_at;
+          if (receipt?.job_id === id && typeof requestedAt === "string" && Number.isFinite(Date.parse(requestedAt))) {
+            setJobs(previous => previous.map(job => job.id === id ? { ...job, runRequestedAt: requestedAt } : job));
+            return;
+          }
+        }
+      } catch {
+        // A lost reply can follow a successful audit write.
       }
-      const receipt = await response.json();
-      if (receipt.job_id !== id || typeof receipt.requested_at !== "string" || !Number.isFinite(Date.parse(receipt.requested_at))) {
-        flash("Run request unconfirmed. Refresh Jobs to check.");
-        return;
+      const refreshed = await loadJobs();
+      if (!refreshed?.some(job => job.id === id && job.runRequestedAt)) {
+        flash(conflict ? "This job can no longer receive a run request." : "Run request unconfirmed. Refresh Jobs to check.");
       }
-      setJobs(previous => previous.map(job => job.id === id ? { ...job, runRequestedAt: receipt.requested_at } : job));
-    } catch {
-      flash("Run request unconfirmed. Refresh Jobs to check.");
+    } finally {
+      setRunRequestsInFlight(previous => {
+        const remaining = new Set(previous);
+        remaining.delete(id);
+        return remaining;
+      });
     }
   }
 
@@ -536,6 +558,7 @@ export default function JobsSection({
               onRetry={retry}
               onCancel={cancel}
               onRequestRun={requestRun}
+              runRequestInFlight={activeJob !== null && runRequestsInFlight.has(activeJob.id)}
               onDelete={deleteJob}
             />
           ) : (
