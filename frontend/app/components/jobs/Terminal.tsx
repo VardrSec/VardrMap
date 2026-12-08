@@ -70,6 +70,27 @@ function ToolGlyph({ tool, color }: { tool: string; color: string }) {
 
 const RECEIPT_UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
+function CopyJobId({ jobId }: { jobId: string }) {
+  const [message, setMessage] = useState("");
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(jobId);
+      setMessage("Job ID copied.");
+    } catch {
+      setMessage("Could not copy the job ID. Select it to copy manually.");
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-2">
+      <code className="select-all break-all">{jobId}</code>
+      <button className="underline" onClick={copy}>Copy job ID</button>
+      <span role="status" className="text-muted">{message}</span>
+    </div>
+  );
+}
+
 function ExecutionStatus({ jobId }: { jobId: string }) {
   const { authFetch } = useAppContext();
   const [checking, setChecking] = useState(false);
@@ -227,6 +248,10 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onRe
 
   const tool = TOOLS[job.tool];
   const localReview = job.localReview;
+  const reviewInstallations = localReview?.installations.filter(
+    binding => typeof binding === "string" && /^[0-9a-f]{64}$/.test(binding)) ?? [];
+  const isFull = process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full";
+  const isManagedGate = isFull && job.tool === "vardrgate_api_test" && job.requiresManagedAuthorization;
   const statusColor =
     job.status === "running" ? accent :
     job.status === "done"    ? "#a6e3a1" :
@@ -240,7 +265,7 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onRe
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <span className="font-mono text-sm font-semibold text-[#f1f5f9]">{tool?.label || job.tool}</span>
-            <span className="font-mono text-[11px] text-[#3a3a3a]">{job.id}</span>
+            {!isManagedGate && <span className="font-mono text-[11px] text-[#3a3a3a]">{job.id}</span>}
           </div>
           <div className="font-mono text-[10px] text-muted">{job.source} · {job.targets} targets</div>
         </div>
@@ -259,29 +284,36 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onRe
           </svg>
         </button>
       </div>
-      {process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full" && job.status === "pending"
-        && job.tool === "vardrgate_api_test" && job.requiresManagedAuthorization && localReview && !job.managedApproval
+      {isManagedGate && (
+        <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
+          <CopyJobId key={job.id} jobId={job.id} />
+          {job.status === "pending" && !job.managedApproval && !localReview && (
+            <p>The local owner can check approval and local authorization on the installation using this job ID.</p>
+          )}
+        </div>
+      )}
+      {isManagedGate && job.status === "pending" && localReview && !job.managedApproval
         && RECEIPT_UUID.test(job.id) && RECEIPT_UUID.test(localReview.engagementId) && (
         <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
-          <p>No signed approval is registered for this job. An unsigned local review must precede approval.</p>
+          <p>No signed approval is registered for this job. The local owner must review the unsigned job on the installation before signing an approval.</p>
           {localReview.disabled && <p>Managed review is disabled on this Map installation.</p>}
-          {!localReview.disabled && localReview.installations.length === 0 && <p>No active installation contact is recorded for this account.</p>}
-          {!localReview.disabled && localReview.installations.filter(binding => typeof binding === "string" && /^[0-9a-f]{64}$/.test(binding))
-            .map(binding => <a key={binding} className="block underline"
+          {!localReview.disabled && reviewInstallations.length === 0 && <p>No active installation contact is recorded for this account.</p>}
+          {!localReview.disabled && reviewInstallations.map(binding => <a key={binding} className="block underline"
               href={`vardrsec-contact-${binding}:review/${localReview.engagementId}/${job.id}`}>
               Open unsigned review on installation {binding.slice(0, 12)}
             </a>)}
         </div>
       )}
-      {process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full" && job.status === "pending"
-        && job.tool === "vardrgate_api_test" && job.requiresManagedAuthorization && job.managedApproval && (
+      {isManagedGate && job.status === "pending" && job.managedApproval && (
         <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
           <p>{APPROVAL_STATUS[job.managedApproval.state] ?? APPROVAL_STATUS.unavailable}</p>
           <p>Checked {new Date(job.managedApproval.observed_at).toLocaleString()}.</p>
-          {job.managedApproval.state === "registered" && <p>Execution still requires current local grants and worker checks.</p>}
+          {job.managedApproval.state === "registered" && (
+            <p>Use this job ID in the local owner workflow on the installation. Launch still requires current local authorization and successful worker checks.</p>
+          )}
         </div>
       )}
-      {process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full" && job.runRequestedAt !== undefined && (
+      {isFull && job.runRequestedAt !== undefined && (
         <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
           {job.runRequestedAt ? <p>Run requested {new Date(job.runRequestedAt).toLocaleString()}.</p> :
             job.status === "pending" && (
@@ -289,7 +321,7 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onRe
                 {runRequestInFlight ? "Recording run request…" : "Request run"}
               </button>
             )}
-          <span>Map records the request. Approval and launch take place on the installation.</span>
+          <span>Map records this request for audit. Approval and launch take place on the installation.</span>
         </div>
       )}
       <ExecutionStatus key={job.id} jobId={job.id} />
@@ -317,8 +349,12 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onRe
       >
         {lines.length === 0 ? (
           <div className="flex items-center gap-2 text-muted">
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full" style={{ backgroundColor: accent }} />
-            waiting for runner to claim job…
+            {isManagedGate && job.status === "pending" ? "No Runner output has been recorded for this job." : (
+              <>
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full" style={{ backgroundColor: accent }} />
+                waiting for runner to claim job…
+              </>
+            )}
           </div>
         ) : (
           lines.map((l, i) => <LogLineRow key={i} line={l} />)

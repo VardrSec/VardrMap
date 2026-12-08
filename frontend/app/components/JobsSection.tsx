@@ -459,16 +459,21 @@ export default function JobsSection({
     } catch { flash("Failed to delete job."); }
   }
 
-  function runPending() {
-    if (pendingCount === 0) { flash("No pending jobs."); return; }
-    // Jobs only run when the operator runs them, so hand over the command.
-    void navigator.clipboard?.writeText("vardrrunner jobs run").catch(() => {});
-    flash(`${pendingCount} job${pendingCount > 1 ? "s" : ""} pending. Copied \`vardrrunner jobs run\`: run it on your runner machine to execute them.`);
+  async function copyLegacyRunCommand() {
+    if (legacyPendingCount === 0) return;
+    const summary = `${legacyPendingCount} legacy job${legacyPendingCount === 1 ? "" : "s"} pending.`;
+    try {
+      await navigator.clipboard.writeText("vardrrunner jobs run");
+      flash(`${summary} Copied \`vardrrunner jobs run\` for your runner machine.`);
+    } catch {
+      flash(`${summary} Failed to copy the command. Copy \`vardrrunner jobs run\` manually.`);
+    }
   }
 
   const sorted       = [...jobs].sort((a, b) => new Date(b.queuedAt).getTime() - new Date(a.queuedAt).getTime());
   const activeJob    = jobs.find((j) => j.id === activeId) ?? null;
-  const pendingCount = jobs.filter((j) => j.status === "pending").length;
+  const pendingJobs = jobs.filter((j) => j.status === "pending");
+  const legacyPendingCount = pendingJobs.filter((j) => !j.requiresManagedAuthorization).length;
   const runningCount = jobs.filter((j) => j.status === "running").length;
   const busy         = runningCount > 0;
 
@@ -495,7 +500,7 @@ export default function JobsSection({
         runnerOnline={runnerOnline}
         runnerStatus={currentRunnerStatus}
         lastPoll={lastPoll}
-        queueDepth={pendingCount}
+        queueDepth={pendingJobs.length}
         runningCount={runningCount}
         busy={busy}
         pulseKey={pulseKey}
@@ -545,8 +550,8 @@ export default function JobsSection({
               activeId={activeId}
               onSelect={(id) => { setActiveId(id); pref("showTerminal", true); }}
               onDelete={deleteJob}
-              onRunPending={runPending}
-              pendingCount={pendingCount}
+              onCopyLegacyRunCommand={copyLegacyRunCommand}
+              legacyPendingCount={legacyPendingCount}
             />
           )}
 
