@@ -117,10 +117,12 @@ def test_postgres_probe_preserves_tls_and_bounds_reads(monkeypatch):
     readiness.probe_engine.cache_clear()
 
 
+@pytest.mark.parametrize("managed", [False, True])
 @pytest.mark.parametrize("ready,code", [(True, 200), (False, 503)])
 def test_public_readiness_has_no_cache_and_does_not_bypass_auth(
-    client, monkeypatch, ready, code
+    client, monkeypatch, ready, code, managed
 ):
+    monkeypatch.setattr(client.app.state, "managed_worker_enabled", managed, raising=False)
     probe = MagicMock()
     probe.connect.side_effect = OperationalError("secret", {}, Exception("private"))
     result = readiness.snapshot(probe)
@@ -133,5 +135,6 @@ def test_public_readiness_has_no_cache_and_does_not_bypass_auth(
     response = client.get("/ready")
     assert response.status_code == code and response.json() == result
     assert response.headers["cache-control"] == "no-store"
+    assert response.headers.get("X-Vardr-Selected-Job-Admission") == ("1" if ready and managed else None)
     assert client.get("/health").json()["status"] == "ok"
     assert client.get("/me").status_code == 401

@@ -134,6 +134,92 @@ print('PASS: persistent operation Runtime wait precedes Clock, one exact associa
     )
 
 
+@pytest.mark.parametrize("competitor", ["registration", "claim"])
+@pytest.mark.parametrize("isolation", ["READ COMMITTED", "REPEATABLE READ"])
+def test_selected_admission_serializes_on_enrollment_and_unbound_exit_releases_it(
+    database, tmp_path, competitor, isolation
+):
+    _, url = database
+    migrate(url, "upgrade", "head")
+    fixture_process(
+        url,
+        tmp_path,
+        BASE.split("\nadmission=runtimes.register", 1)[0]
+        + "\n"
+        + HELPERS
+        + r"""
+from sqlalchemy.exc import OperationalError
+import managed_issuance
+
+new_job('job-2')
+original_operator=s['service']._operator
+original_user=managed_issuance.get_current_user
+
+def user_without_key_touch(request, *, authorization, db):
+    # Skip last-used telemetry so the claimant reaches the enrollment row while
+    # registration owns it. Claim-time enrolled-principal validation still runs.
+    if authorization=='Bearer '+fixture.KEY:
+        return {'github_id':'owner-1','scope':'runner'}
+    return original_user(request,authorization=authorization,db=db)
+
+def local_operator(db, request):
+    return {**original_operator(db,request),'auth_method':'local_session'}
+
+def register_selected(db,alternate=False):
+    alternate_id='00000000-0000-0000-0000-000000000012'
+    actual_identity={**identity,'container_id':'8'*64,'owner_nonce':'9'*64} if alternate else identity
+    return runtimes.register(db,s['owner'],runtime_id=alternate_id if alternate else runtime_id,
+        enrollment_id='enrollment-1',runner_id=fixture.RUNNER,origin=fixture.ORIGIN,
+        identity=actual_identity,capability_sha256=capability_hash(('b' if alternate else 'a')*64),
+        mode='persistent',limits=dict(max_attempts='1',idle_timeout_seconds=None,selected_job_id='job-1'),
+        reporting_authority=dict(purpose='worker-stop-only',expires_at=None))
+
+def other_claim(db):
+    return s['service'].claim(db,s['runner'],job_id='job-2',body=s['body'])
+
+def compete(db):
+    db.bind=engine.execution_options(isolation_level='ISOLATION')
+    try:
+        if 'COMPETITOR'=='registration':
+            return register_selected(db,True)
+        return other_claim(db)
+    except OperationalError as error:
+        assert 'ISOLATION'=='REPEATABLE READ' and error.orig.sqlstate=='40001'
+        raise WireRefused('stale_enrollment_snapshot') from error
+    except WireRefused:
+        assert 'ISOLATION'=='READ COMMITTED'
+        raise
+
+with patch.object(s['service'],'_operator',local_operator), \
+        patch.object(managed_issuance,'get_current_user',user_without_key_touch):
+    admission=race({'selected':register_selected,'competitor':compete},
+                   'selected','managed_enrollments')
+
+metadata=dict(runtime_id=runtime_id,runtime_sha256=admission['runtime_sha256'],
+              admission_sha256=admission['admission_sha256'])
+with Session(engine) as db:
+    assert db.query(ManagedRuntime).count()==1 and db.query(ManagedRuntimeAttempt).count()==0
+    assert db.query(ManagedContract).count()==0
+    approval=db.query(ManagedApproval).filter_by(job_id='job-1').one()
+    approval.revoked=True
+    db.commit()
+with Session(engine) as db:
+    with fixture.pytest.raises(WireRefused):
+        runtimes.claim(db,s['runner'],job_id='job-1',body=s['body'],**metadata,runtime_sequence='1')
+    with fixture.pytest.raises(WireRefused):
+        other_claim(db)
+    assert db.query(ManagedRuntimeAttempt).count()==0
+    db.rollback()
+    host=SimpleNamespace(headers={'authorization':'VardrStop '+'a'*64})
+    reply=runtimes.observed_unbound_exit(db,host,**metadata,last_sequence='0',
+        finished_at='2026-11-02T18:00:01Z',exit_code=1,observation_sha256='4'*64)
+    assert reply['receipt']['retired'] and reply['receipt']['binding'] is None
+    other_claim(db)
+    assert db.get(ScanJob,'job-2').status=='running' and db.query(ManagedRuntimeAttempt).count()==0
+""".replace("COMPETITOR", competitor).replace("ISOLATION", isolation),
+    )
+
+
 @pytest.mark.parametrize("winner", ["release", "retire"])
 def test_persistent_failed_release_and_retirement_have_one_winner(
     database, tmp_path, winner

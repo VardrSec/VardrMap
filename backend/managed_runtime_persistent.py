@@ -16,7 +16,7 @@ from managed_persistent_wire import (
     sequence,
 )
 from managed_wire import canonical, digest, integer, require, stamp
-from models import ManagedRuntime, ManagedRuntimeAttempt
+from models import ManagedEnrollment, ManagedRuntime, ManagedRuntimeAttempt
 
 PRESENCE_SECONDS = 15
 REPORTING = {"purpose": "worker-stop-only", "expires_at": None}
@@ -286,6 +286,13 @@ class Persistent:
                 require(actor["auth_method"] == "local_session", "local_owner_required")
                 self.issuer.require_selected_runtime(db, enrollment.id, runtime_id)
             if row is None:
+                if "selected_job_id" in selected_limits and db.get_bind().dialect.name == "postgresql":
+                    # A lock alone does not refresh a competing repeatable-read snapshot.
+                    # Invalidate that snapshot without changing the enrollment revision.
+                    db.query(ManagedEnrollment).filter_by(id=enrollment.id).update(
+                        {ManagedEnrollment.revision: enrollment.revision},
+                        synchronize_session=False,
+                    )
                 row = ManagedRuntime(
                     id=runtime_id,
                     owner=actor["github_id"],
