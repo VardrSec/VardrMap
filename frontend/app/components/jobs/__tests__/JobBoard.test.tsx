@@ -35,7 +35,7 @@ describe("Running-job review hint", () => {
       render(
         <JobBoard jobs={[baseJob]} accent="#f59e0b" nowMs={nowMs} view={view}
           onViewChange={() => {}} activeId={null} onSelect={() => {}}
-          onDelete={() => {}} onRunPending={() => {}} pendingCount={0}
+          onDelete={() => {}} onCopyLegacyRunCommand={() => {}} legacyPendingCount={0}
         />,
       );
       const hint = screen.getByText("Check Runner", { exact: false });
@@ -49,7 +49,7 @@ describe("Running-job review hint", () => {
       <JobBoard jobs={[{ ...baseJob, startedAt: "2026-10-30T19:50:00Z" }]}
         accent="#f59e0b" nowMs={nowMs} view="stream"
         onViewChange={() => {}} activeId={null} onSelect={() => {}}
-        onDelete={() => {}} onRunPending={() => {}} pendingCount={0}
+        onDelete={() => {}} onCopyLegacyRunCommand={() => {}} legacyPendingCount={0}
       />,
     );
     expect(screen.queryByText(/Check Runner/)).not.toBeInTheDocument();

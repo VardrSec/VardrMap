@@ -251,12 +251,12 @@ type JobBoardProps = {
   activeId: string | null;
   onSelect: (id: string) => void;
   onDelete: (id: string) => void;
-  onRunPending: () => void;
-  pendingCount: number;
+  onCopyLegacyRunCommand: () => void;
+  legacyPendingCount: number;
 };
 
 export default function JobBoard({
-  jobs, accent, nowMs, view, onViewChange, activeId, onSelect, onDelete, onRunPending, pendingCount,
+  jobs, accent, nowMs, view, onViewChange, activeId, onSelect, onDelete, onCopyLegacyRunCommand, legacyPendingCount,
 }: JobBoardProps) {
   const views = { stream: StreamView, pipeline: PipelineView, table: TableView };
   const View = views[view] ?? StreamView;
@@ -269,11 +269,11 @@ export default function JobBoard({
           <span className="rounded bg-[#2e2e2e] px-1.5 py-0.5 font-mono text-[9px] text-[#94a3b8]">{jobs.length}</span>
         </div>
         <div className="flex items-center gap-3">
-          {pendingCount > 0 && (
-            <button onClick={onRunPending} title="Copy the command that runs queued jobs"
+          {legacyPendingCount > 0 && (
+            <button onClick={onCopyLegacyRunCommand} title="Copy the command for pending legacy jobs"
               className="flex items-center gap-2 rounded-md px-3 py-1.5 font-mono text-[11px] font-semibold text-[#161616] transition active:scale-[0.98]"
               style={{ backgroundColor: accent }}>
-              <span className="font-sans">▸</span> vardrrunner jobs run · {pendingCount}
+              <span aria-hidden="true" className="font-sans">▸</span> vardrrunner jobs run · {legacyPendingCount} legacy pending
             </button>
           )}
           <div className="flex rounded-lg border border-[#2e2e2e] bg-[#161616] p-0.5">

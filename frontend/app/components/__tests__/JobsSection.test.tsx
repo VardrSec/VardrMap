@@ -96,6 +96,65 @@ describe("JobsSection", () => {
     localStorage.removeItem("vardrmap:jobs:prefs");
   });
 
+  it.each([false, true])("offers bulk copy only with pending legacy jobs (mixed=%s)", async mixed => {
+    const user = userEvent.setup();
+    const writeText = jest.spyOn(navigator.clipboard, "writeText");
+    const managed = { ...NEW_JOB, tool_type: "vardrgate_api_test", authorization_contract_required: true };
+    const legacyGate = { ...managed, id: "legacy-gate", authorization_contract_required: undefined };
+    const runningLegacy = { ...NEW_JOB, id: "running-job", status: "running" };
+    const jobs = mixed ? [managed, legacyGate, runningLegacy] : [managed, runningLegacy];
+    try {
+      const { authFetch } = renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { routes: {
+        ...BASE_ROUTES, [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs } },
+      } });
+      await screen.findByRole("heading", { name: "Job Board" });
+      if (mixed) {
+        const shortcut = screen.getByRole("button", { name: "vardrrunner jobs run · 1 legacy pending" });
+        await user.click(shortcut);
+        expect(writeText).toHaveBeenCalledTimes(1);
+        expect(writeText).toHaveBeenCalledWith("vardrrunner jobs run");
+        expect(await screen.findByText(/1 legacy job pending\. Copied/)).toBeVisible();
+      } else {
+        expect(screen.queryByRole("button", { name: /vardrrunner jobs run/ })).toBeNull();
+      }
+      expect(authFetch.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
+    } finally {
+      writeText.mockRestore();
+    }
+  });
+
+  it("copies only the selected managed job ID and clears feedback when selection changes", async () => {
+    const user = userEvent.setup();
+    const writeText = jest.spyOn(navigator.clipboard, "writeText");
+    const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const first = { ...NEW_JOB, id: "e27e983a-4bb4-45b5-9df2-e4a22d115a33", tool_type: "vardrgate_api_test",
+      authorization_contract_required: true };
+    const second = { ...first, id: "ce494273-20da-42d8-955c-191ba36ee0a0", target_source: "manual" };
+    try {
+      const { authFetch } = renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { routes: {
+        ...BASE_ROUTES, [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [first, second] } },
+      } });
+      await user.click(await screen.findByRole("row", { name: /vardrgate.*scope/i }));
+      await user.click(screen.getByRole("button", { name: "Copy job ID" }));
+      expect(writeText.mock.calls).toEqual([[first.id]]);
+      expect(await screen.findByText("Job ID copied.")).toBeVisible();
+
+      await user.click(screen.getByRole("row", { name: /vardrgate.*manual/i }));
+      expect(screen.queryByText("Job ID copied.")).toBeNull();
+      writeText.mockRejectedValueOnce(new Error("Clipboard denied"));
+      await user.click(screen.getByRole("button", { name: "Copy job ID" }));
+      expect(writeText.mock.calls).toEqual([[first.id], [second.id]]);
+      expect(await screen.findByText("Could not copy the job ID. Select it to copy manually.")).toBeVisible();
+      expect(screen.getByText(second.id)).toBeVisible();
+      expect(authFetch.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
+    } finally {
+      writeText.mockRestore();
+      env.restore();
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
+  });
+
   it.each([false, true])("records an explicit request only for the selected job (managed=%s)", async managed => {
     const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
     localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
@@ -221,6 +280,7 @@ describe("JobsSection", () => {
       const links = screen.getAllByRole("link", { name: /Open unsigned review/ });
       expect(links).toHaveLength(1);
       expect(links[0]).toHaveAttribute("href", `vardrsec-contact-${binding}:review/${eng}/${id}`);
+      expect(screen.getByText(/local owner must review the unsigned job/)).toBeVisible();
       expect(authFetch.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
     } finally {
       env.restore();
@@ -243,13 +303,28 @@ describe("JobsSection", () => {
       const job = { ...NEW_JOB, id: "e27e983a-4bb4-45b5-9df2-e4a22d115a33", program_id: PROGRAM_ID,
         tool_type: "vardrgate_api_test", authorization_contract_required: true,
         local_review_installations: ["c".repeat(64)],
-        managed_approval: { state, observed_at: "2026-12-07T10:00:00+00:00" } };
+        managed_approval: { state, observed_at: "2026-12-07T10:00:00+00:00" },
+        run_requested_at: "2026-12-07T10:00:01+00:00" };
+      const executionPath = `/jobs/${job.id}/execution`;
       const { authFetch } = renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { routes: {
         ...BASE_ROUTES, [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [job] } },
+        [`GET ${executionPath}`]: { ok: false, status: 404 },
       } });
       await userEvent.click(await screen.findByRole("row", { name: /gate|api assessment/i }));
       expect(await screen.findByText(message)).toBeVisible();
       expect(screen.queryByRole("link", { name: /open unsigned review/i })).toBeNull();
+      const guidance = /Use this job ID in the local owner workflow.*Launch still requires current local authorization and successful worker checks/;
+      if (state === "registered") {
+        expect(screen.getByText(guidance)).toBeVisible();
+        expect(screen.getByText(/^Run requested /)).toBeVisible();
+        expect(screen.getByText(/Map records this request for audit/)).toBeVisible();
+        expect(authFetch.mock.calls.some(([path]) => path === executionPath)).toBe(false);
+        await userEvent.click(screen.getByRole("button", { name: "Check execution status" }));
+        expect(await screen.findByText(/^No execution receipt available for this job\./)).toBeVisible();
+        expect(authFetch).toHaveBeenCalledWith(executionPath, { cache: "no-store" });
+      } else {
+        expect(screen.queryByText(guidance)).toBeNull();
+      }
       expect(authFetch.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
     } finally {
       env.restore();
