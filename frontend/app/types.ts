@@ -81,7 +81,11 @@ export type Engagement = {
   services_count: number;
   my_role?: "owner" | "member" | "viewer";
 };
-export type ApiKey = { id: string; label: string; scope: "full" | "runner"; created_at: string | null; last_used_at: string | null };
+export type ContactOperation = {
+  id: string; binding: string; key_id: string; owner: string; action: "rotate" | "reconnect" | "cleanup";
+  stage: "requested" | "staged" | "verified" | "activated"; expires_at: string;
+};
+export type ApiKey = { id: string; label: string; scope: "full" | "runner" | "contact"; created_at: string | null; last_used_at: string | null; installation_binding?: string; owner?: string; host_cleanup_confirmed?: boolean; operation?: ContactOperation | null; revoked_at?: string | null };
 export type Service = {
   id: string; program_id: string; host: string; port: number; protocol: string;
   service_name: string; product: string; version: string; state: string; source: string;
@@ -228,7 +232,17 @@ export type JobAssessment = {
   identities: { identity_id: string; expected_decision: string; observed_outcome: string; state: string; reason: string; reported_decision?: string; source?: string; credential_status?: string; write_verification?: string; matched_assertions?: number[]; verification?: { strategy: string; environment: string; reader_identity_id: string; reader_credential_status: string; before_statuses: number[]; after_status: number; reset_status: number } }[];
 };
 
+export type ManagedApprovalObservation = {
+  state: "registered" | "revoked" | "expired" | "upcoming" | "issued" | "consumed" | "unavailable";
+  observed_at: string;
+};
+
 export type ScanJob = {
+  managed_approval?: ManagedApprovalObservation;
+  run_requested_at?: string | null;
+  local_review_installations?: string[];
+  managed_review_disabled?: boolean;
+  authorization_contract_required?: boolean;
   id: string; program_id: string; tool_type: string; target_source: string;
   config: Record<string, unknown>; status: string;
   created_at: string | null; started_at: string | null; completed_at: string | null;
@@ -264,6 +278,10 @@ export type ToolDef = {
 };
 
 export type ScanJobUI = {
+  localReview?: { engagementId: string; installations: string[]; disabled: boolean };
+  requiresManagedAuthorization?: boolean;
+  managedApproval?: ManagedApprovalObservation;
+  runRequestedAt?: string | null;
   id: string;
   tool: string;
   source: string;

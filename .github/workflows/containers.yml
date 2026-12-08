@@ -3,12 +3,54 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      clean_build:
+        description: Rebuild selected images without restoring or saving a build cache
+        type: boolean
+        default: true
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  changes:
+    name: Select affected checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.select.outputs.backend }}
+      postgres: ${{ steps.select.outputs.postgres }}
+      frontend: ${{ steps.select.outputs.frontend }}
+      browser: ${{ steps.select.outputs.browser }}
+      burp: ${{ steps.select.outputs.burp }}
+      backend_image: ${{ steps.select.outputs.backend_image }}
+      frontend_image: ${{ steps.select.outputs.frontend_image }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify change selection
+        run: python3 .github/scripts/test_select_workflows.py
+      - name: Select affected checks
+        id: select
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 .github/scripts/select_workflows.py
+
+
   images:
+    needs: changes
+    if: needs.changes.outputs.backend_image == 'true' || needs.changes.outputs.frontend_image == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      CACHE_DIR: ${{ github.workspace }}/.vardrmap-buildcache
+      NEXT_CACHE_DIR: ${{ github.workspace }}/.vardrmap-buildcache-next
     steps:
       - name: Free hosted runner disk for the image builds
         if: runner.environment == 'github-hosted'
@@ -16,15 +58,60 @@ jobs:
           sudo rm -rf -- /usr/local/lib/android/sdk /usr/share/dotnet /usr/local/.ghcup /opt/ghc
           df -h /
       - uses: actions/checkout@v7
-      - name: Build backend image
-        run: docker build -t vardrmap-api:smoke backend
-      - name: Verify backend migrations are packaged
-        run: docker run --rm --network none --entrypoint alembic vardrmap-api:smoke heads
-      - name: Build and verify frontend image
-        run: docker build --build-arg NEXT_PUBLIC_API_URL=https://localhost:8443/backend -t vardrmap-web:smoke frontend
-      - name: Verify retained OS backport sources in both runtime images
+        with:
+          persist-credentials: false
+      # Cache keys track expensive source-build inputs, not ordinary application
+      # edits. Only a successful main push can publish a new cache. PRs can read
+      # the default-branch cache but cannot replace it.
+      - name: Restore shared source-build cache
+        id: cache
+        continue-on-error: true
+        timeout-minutes: 5
+        if: github.event_name != 'workflow_dispatch' || !inputs.clean_build
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.CACHE_DIR }}
+          key: ${{ runner.os }}-vardrmap-buildkit-v1-${{ hashFiles('backend/Dockerfile', 'frontend/Dockerfile', 'backend/acl/**', 'frontend/acl/**', 'backend/glibc/**', 'frontend/glibc/**', 'backend/openssl/**', 'frontend/openssl/**', 'backend/util-linux/**', 'frontend/util-linux/**', 'backend/*.patch', 'frontend/*.patch', 'backend/*-source.txt', 'frontend/*-source.txt') }}
+          restore-keys: ${{ runner.os }}-vardrmap-buildkit-v1-
+      - name: Build selected development images
+        env:
+          BUILD_BACKEND: ${{ needs.changes.outputs.backend_image }}
+          BUILD_FRONTEND: ${{ needs.changes.outputs.frontend_image }}
+          CLEAN_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.clean_build }}
+          RESTORE_CACHE: ${{ steps.cache.outcome == 'success' }}
         run: |
-          for image in vardrmap-api:smoke vardrmap-web:smoke; do
+          set -euo pipefail
+          # One builder preserves common OS layers when both images are needed.
+          docker buildx create --name vardrmap-ci --driver docker-container --use
+          docker buildx inspect --bootstrap
+          cache_args=()
+          if [[ "$CLEAN_BUILD" == true ]]; then
+            cache_args+=(--no-cache)
+          else
+            if [[ "$RESTORE_CACHE" == true && -f "$CACHE_DIR/index.json" ]]; then
+              cache_args+=(--cache-from "type=local,src=$CACHE_DIR")
+            fi
+          fi
+          if [[ "$BUILD_BACKEND" == true ]]; then
+            docker buildx build --load --progress plain "${cache_args[@]}" -t vardrmap-api:smoke backend
+          fi
+          if [[ "$BUILD_FRONTEND" == true ]]; then
+            docker buildx build --load --progress plain "${cache_args[@]}" \
+              --build-arg NEXT_PUBLIC_API_URL=https://localhost:8443/backend -t vardrmap-web:smoke frontend
+          fi
+      - name: Verify backend migrations are packaged
+        if: needs.changes.outputs.backend_image == 'true'
+        run: docker run --rm --network none --entrypoint alembic vardrmap-api:smoke heads
+      - name: Verify retained OS backport sources in selected runtime images
+        env:
+          BUILD_BACKEND: ${{ needs.changes.outputs.backend_image }}
+          BUILD_FRONTEND: ${{ needs.changes.outputs.frontend_image }}
+        run: |
+          set -euo pipefail
+          images=()
+          if [[ "$BUILD_BACKEND" == true ]]; then images+=(vardrmap-api:smoke); fi
+          if [[ "$BUILD_FRONTEND" == true ]]; then images+=(vardrmap-web:smoke); fi
+          for image in "${images[@]}"; do
             docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
               --entrypoint sh "$image" -ec '
                 for package in libacl1 libsqlite3-0 ncurses-bin util-linux; do
@@ -40,3 +127,44 @@ jobs:
                 test "$(wc -l < /tmp/acl-runtime-hashes)" -eq 3
                 sha256sum -c /tmp/acl-runtime-hashes'
           done
+      - name: Export a bounded optional source-build cache
+        id: cache-export
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          BUILD_BACKEND: ${{ needs.changes.outputs.backend_image }}
+          BUILD_FRONTEND: ${{ needs.changes.outputs.frontend_image }}
+        run: bash .github/scripts/export_build_cache.sh
+      - name: Save trusted main source-build cache
+        if: steps.cache-export.outcome == 'success' && steps.cache-export.outputs.ready == 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ env.CACHE_DIR }}
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  result:
+    name: Development containers result
+    if: always()
+    needs: [changes, images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require successful image selection and selected builds
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          IMAGES_RESULT: ${{ needs.images.result }}
+          BUILD_BACKEND: ${{ needs.changes.outputs.backend_image }}
+          BUILD_FRONTEND: ${{ needs.changes.outputs.frontend_image }}
+        run: |
+          test "$CHANGES_RESULT" = success
+          if [[ "$BUILD_BACKEND" == true || "$BUILD_FRONTEND" == true ]]; then
+            test "$IMAGES_RESULT" = success
+          fi
+          case "$IMAGES_RESULT" in
+            success|skipped) ;;
+            *) echo "Selected image builds failed: $IMAGES_RESULT"; exit 1 ;;
+          esac
+

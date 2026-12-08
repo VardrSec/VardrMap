@@ -246,7 +246,7 @@ with engine.connect() as conn:
     # Require the explicit preservation/recovery refusal at the persistent
     # runtime boundary, not an unrelated migration failure.
     refusal = downgrade.stderr.lower()
-    if retained_head in {"0041persistentruntime", "0042jobuploadclaim"}:
+    if retained_head in {"0041persistentruntime", "0042jobuploadclaim", "0043installationcontact", "0044contactoperation"}:
         assert "retain persistent identity, predecessor history, terminal/release and retirement proofs" in refusal
         assert "code-only rollback over v3 state is unsupported" in refusal
         assert "reconcile ownership before restoring an independently verified backup" in refusal

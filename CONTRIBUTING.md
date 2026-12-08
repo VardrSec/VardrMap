@@ -23,12 +23,3 @@ Signed-off-by: Your Name <your.email@example.com>
 The name and email must match the commit author. Pull requests whose commits are not signed off cannot be merged.
 
 > **Why sign-off matters here:** VardrMap is offered under the AGPL *and* may be offered by the copyright holder under a separate commercial license. Your sign-off is what keeps that dual-licensing possible — it confirms your contribution can be distributed under both.
-
-## Before you open a PR
-
-Use the setup commands in [README](README.md). Contribution conventions:
-
-- `main` is protected — branch and open a PR.
-- Backend: `cd backend && .\venv\Scripts\pytest.exe tests -v`
-- Frontend: `cd frontend && npm run lint && npm run typecheck && npm test && npm run build`
-- Behavior-changing work needs matching documentation and a `CHANGELOG.md` entry.

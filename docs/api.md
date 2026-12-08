@@ -121,7 +121,7 @@ approval or a worker):
 | `POST /jobs/{job_id}/claim` | Optional `{runner_id: UUID, origin: exact Map URL}` body requires API-key authentication and returns one `execution_control` capability with a ten-second lease. Omitting the body keeps the legacy response/path. |
 | `POST /jobs/{job_id}/control` | `{runner_id, origin, token}` must match the job, authenticated key and claim. Returns `action: continue/cancel` and `lease_seconds`. Expired attempts never renew. |
 | `POST /jobs/{job_id}/execution-finish` | Same bindings plus `outcome: completed/failed/cancelled/uncertain`. A cancellation request or expired lease refuses completed. Uncertain retains running status; cancelled requires the owning Runner's stopped acknowledgement. |
-| `GET /jobs/{job_id}/execution` | Scoped read of control state and acknowledgement; expiry is reported as uncertain, without pretending the process is stopped. No capability is returned. |
+| `GET /jobs/{job_id}/execution` | In Jobs, select a job and choose **Check execution status** to read its latest control state and acknowledgement. The execution owner may also see the retained `managed_attempt_id` when the claim matches its approval and enrollment. In Full, **Check local evidence** opens the selected installation's helper. It verifies the owner and attempt with Map, closes the session, and asks for local confirmation before matching and exporting a terminal journal record. Lease expiry is reported as uncertain, without pretending the process is stopped. No capability is returned. |
 
 For controlled running jobs, legacy `PATCH /jobs/{job_id}` with failed requests
 sticky cancellation from a full-access writer; it returns running until confirmed.
@@ -262,6 +262,9 @@ Returns the identity resolved from the current token. Useful for verifying that 
 
 ### `GET /auth/apikeys`
 List the current user's API keys. Does not return the token or hash — only metadata.
+Active installation keys have scope `contact`, an owner and an installation binding.
+For these keys, `last_used_at` records the last acknowledged contact report.
+Revoked installation records appear separately in `revoked_contacts`.
 
 **Response**
 ```json
@@ -300,6 +303,62 @@ Generate a new API key. The plaintext token is returned **once** in this respons
 
 ### `DELETE /auth/apikeys/{key_id}`
 Revoke an API key. Returns 404 if the key does not belong to the current user.
+Revoking installation contact retains its binding and disables the credential even
+when the host is offline. In Full, open Settings → Connect Runner, select the
+installation by its binding, and confirm **Revoke installation contact**. Refresh
+installation status to see the server’s current record. Contact times indicate
+when the host last reported. Local credential removal requires the host.
+
+### `POST /auth/apikeys/contact`
+
+The signed-in local owner registers a protected host credential using `key_id`
+(UUID), `binding` (SHA-256 of the installation identity) and `verifier` (SHA-256
+of the host-generated secret). Cookie authentication requires the verified origin
+and CSRF token. The response contains the key ID, binding, owner and scope.
+Identical retries return the same identity. A conflicting or revoked binding
+returns 409. Explicit reconnection includes the exact revoked `predecessor` ID,
+a new ID and a fresh verifier.
+
+### `GET /auth/apikeys/contact/{binding}`
+
+The authenticated local owner can look up the exact installation key and its
+revocation state for recovery.
+
+### `POST /auth/apikeys/contact/{key_id}/operations/{action}`
+
+The local owner requests `rotate` for an active credential or `reconnect` or `cleanup` for a
+revoked credential. Settings offers **Continue on installation host**. Open it
+on the enrolled computer and sign in locally. The link carries the operation ID.
+Requests expire after 15 minutes before activation. Refresh Settings to resume
+cleanup after activation. Execution permissions are separate.
+
+### `GET /auth/apikeys/contact-operations/{operation}` and `POST /auth/apikeys/contact-operations/{operation}/{step}`
+
+The authenticated host helper reads the operation and checks its owner and
+binding. The `stage`, `activate`, and `finish` steps require owner authentication
+and proof of protected credential custody. Before activation, the helper reads the replacement from protected storage and
+sends it as the bearer to `POST /installation/contact` with `X-Contact-Operation`
+set to the pending operation ID. It checks the returned key ID, owner, scope and
+installation binding. Only then can the owner-authenticated activation retire
+the predecessor atomically. The final step confirms removal of its local protected entry.
+
+### `POST /auth/apikeys/contact-operations/{operation}/removed`
+
+After local removal the freshly authenticated owner helper acknowledges the exact
+revoked key ID and installation binding. The public installation record remains
+available for a later reconnect.
+
+### `DELETE /auth/apikeys/contact/{binding}/{key_id}`
+
+The local owner can revoke the current credential and cancel any pending
+replacement by installation binding and exact key ID, including while the host is offline.
+
+### `GET /installation/contact` and `POST /installation/contact`
+
+The host presents its contact credential as a bearer token. GET verifies the
+bound identity without changing the contact time. POST records contact for that
+same installation after host activation. Both return ID, owner, binding and scope.
+Job and administrative endpoints reject this credential.
 
 **Response**
 ```json
@@ -1179,6 +1238,10 @@ Queue an ordered chain of jobs where each stage waits on the previous one. The U
 { "jobs": [ <job_object>, ... ] }
 ```
 Jobs are returned in stage order; the first has `depends_on: null`, each subsequent one depends on the prior job's id.
+
+### `POST /engagements/{program_id}/jobs/{job_id}/run-request`
+
+The signed-in local owner of both the engagement and job can record a request for a pending job with a supported Full profile. The request requires the session CSRF token. It returns `job_id` and the UTC `requested_at` timestamp. Repeating the request returns the same receipt. Local approval and execution remain separate steps.
 
 ### `POST /engagements/{program_id}/jobs/preview`
 Dry-run: resolve the target list a job would run against **without queuing anything**. Lets the Composer confirm intent before launching ("about to scan 4,000 hosts?").
@@ -2442,9 +2505,7 @@ observations. Existing receipt replays that predate semantic retention remain
 immutable no-ops; they do not retroactively gain evidence.
 
 `execution_cancelled` and `reset_baseline_mismatch` retain Gate's inconclusive
-verifier diagnostics. They do not establish a denied write. Validate coordinated
-versions with the [strict semantic contract](../scripts/integration/README.md#semantic-evidence-and-version-compatibility)
-before rollout; older Map backends may accept the upload without retaining these
+verifier diagnostics. They do not establish a denied write. With mixed versions, older Map backends may accept the upload without retaining these
 conclusions, and older companions may lack independent reader/strategy support.
 
 ### Workflow review metadata

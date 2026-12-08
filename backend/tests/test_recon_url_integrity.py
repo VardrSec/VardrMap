@@ -5,8 +5,7 @@ which HTML-encodes ``&``: a URL ``?q=1&page=2`` was stored as ``?q=1&amp;page=2`
 Recon URLs are read back as scan targets, so a runner then fetched a URL whose second
 parameter was literally named ``amp;page`` -- dalfox tested the wrong parameters.
 
-This covers NEW imports only. Rows already stored are deliberately left untouched (see
-docs/recon-url-recovery-plan.md): decoding them would be a guess, because distinct
+This covers NEW imports only. Rows already stored are deliberately left untouched: decoding them would be a guess, because distinct
 original URLs collapsed to the same stored value.
 """
 import io

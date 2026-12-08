@@ -2,18 +2,20 @@ import hashlib
 import json
 import re
 import secrets
+from uuid import NAMESPACE_URL, uuid5
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import exists, or_
+from sqlalchemy import exists, or_, text
 from sqlalchemy.orm import Session, aliased
 
 import assessments
 import enforcement
 import execution_control as control
 import managed_authority
+from managed_wire import WireRefused, digest as managed_digest, timestamp
 import concurrency_budget
 import target_budget
 import duration_budget
@@ -26,17 +28,23 @@ from deps import (
     get_current_user,
     get_engagement_or_404,
     log_action,
+    require_engagement_owner,
     require_full_scope,
     require_member_write,
 )
 from limiter import limiter
 from models import (
+    ApiKey,
+    AuditLog,
     AuthorizationTestCase,
     Engagement,
     Evidence,
     JobEvent,
     JobExecution,
     JobResultReceipt,
+    ManagedApproval,
+    ManagedContract,
+    ManagedEnrollment,
     ReconItem,
     ScanItem,
     ScanJob,
@@ -655,16 +663,113 @@ def preview_job(
     }
 
 
+def _active_contact_bindings(db, owner):
+    contacts = db.query(ApiKey.installation_binding).filter(
+        ApiKey.github_id == owner, ApiKey.scope == "contact", ApiKey.revoked_at.is_(None),
+        ApiKey.installation_binding.isnot(None),
+    ).distinct().order_by(ApiKey.installation_binding).all()
+    return [binding for (binding,) in contacts if re.fullmatch(r"[0-9a-f]{64}", binding)]
+
+
+def _approval_observation(row, observed):
+    if row.revoked:
+        return "revoked"
+    if row.consumed is not None or row.issued:
+        if row.consumed is None or row.issued != row.ordinal:
+            return "unavailable"
+        return "consumed" if row.consumed else "issued"
+    try:
+        start = max(timestamp(row.not_before), timestamp(row.testing_start))
+        end = min(timestamp(row.expires_at), timestamp(row.testing_end))
+    except WireRefused:
+        return "unavailable"
+    if start >= end:
+        return "unavailable"
+    if observed >= end:
+        return "expired"
+    if observed < start:
+        return "upcoming"
+    return "registered"
+
+
+def _observe_registered_approvals(db, owner, program_id, linked):
+    observed = datetime.now(timezone.utc)
+    states = {}
+    for row in db.query(
+        ManagedApproval.id, ManagedApproval.job_id, ManagedApproval.revoked, ManagedApproval.issued,
+        ManagedApproval.context["not_before"].as_string().label("not_before"),
+        ManagedApproval.context["expires_at"].as_string().label("expires_at"),
+        ManagedApproval.context["testing_start"].as_string().label("testing_start"),
+        ManagedApproval.context["testing_end"].as_string().label("testing_end"),
+        ManagedContract.ordinal, ManagedContract.consumed,
+    ).outerjoin(ManagedContract, (ManagedContract.approval_record_id == ManagedApproval.id)
+                & (ManagedContract.job_id == ManagedApproval.job_id)).filter(
+        ManagedApproval.owner == owner, ManagedApproval.engagement_id == program_id,
+        ManagedApproval.id.in_([job.managed_approval_id for job, _ in linked]),
+    ):
+        states[(row.id, row.job_id)] = _approval_observation(row, observed)
+    for job, item in linked:
+        item["managed_approval"] = {"state": states.get((job.managed_approval_id, job.id), "unavailable"),
+                                    "observed_at": observed.isoformat()}
+
+
+# Recording a request has no execution side effects. Runner never consumes this audit record.
+def _run_request_id(job_id):
+    return str(uuid5(NAMESPACE_URL, f"urn:vardrmap:job-run-request:{job_id}"))
+
+
+def _requestable_tool(job):
+    if job.authorization_contract_required or job.managed_approval_id:
+        return job.tool_type == _VARDRGATE
+    return job.tool_type in _VALID_TOOLS and job.tool_type not in {"nmap", "nuclei"}
+
+
+@router.post("/engagements/{program_id}/jobs/{job_id}/run-request")
+def request_job_run(program_id: str, job_id: str, current_user: dict = Depends(require_full_scope),
+                    db: Session = Depends(get_db)):
+    owner = current_user["github_id"]
+    engagement = get_engagement_or_404(program_id, current_user, db)
+    require_engagement_owner(engagement, current_user)
+    if current_user.get("auth_method") != "local":
+        raise HTTPException(403, "Sign in as the installation owner to request a run")
+    job = db.query(ScanJob).filter_by(id=job_id, program_id=program_id, owner_github_id=owner).with_for_update().first()
+    if job is None:
+        raise HTTPException(404, "Job unavailable")
+    if not _requestable_tool(job):
+        raise HTTPException(409, "This tool has no supported Full run profile")
+
+    request_id = _run_request_id(job_id)
+    # The pending check and insert are one statement on SQLite as well as PostgreSQL.
+    # A stable primary key makes retrying a lost reply safe.
+    db.execute(text("""
+        INSERT INTO audit_logs (id, github_id, action, resource_type, resource_id, program_id, timestamp)
+        SELECT :rid, owner_github_id, 'request_run', 'scan_job', id, program_id, :requested
+        FROM scan_jobs WHERE id = :job AND program_id = :program AND owner_github_id = :owner AND status = 'pending'
+        ON CONFLICT (id) DO NOTHING
+    """), {"rid": request_id, "owner": owner, "program": program_id, "job": job_id,
+           "requested": datetime.now(timezone.utc).replace(tzinfo=None)})
+    record = db.query(AuditLog).filter_by(id=request_id, action="request_run", resource_type="scan_job",
+                                          resource_id=job_id, program_id=program_id, github_id=owner).one_or_none()
+    if record is None:
+        raise HTTPException(409, "Only a pending job can receive a new run request")
+    receipt = {"job_id": job_id, "requested_at": record.timestamp.replace(tzinfo=timezone.utc).isoformat()}
+    db.commit()
+    return receipt
+
+
 @router.get("/engagements/{program_id}/jobs")
 def list_jobs(
     program_id: str,
+    request: Request,
+    response: Response,
     status: Optional[Literal["pending", "running", "done", "failed"]] = None,
     limit: Optional[int] = Query(default=None, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    get_engagement_or_404(program_id, current_user, db)
+    control.no_store(response)
+    engagement = get_engagement_or_404(program_id, current_user, db)
     query = db.query(ScanJob).filter(ScanJob.program_id == program_id)
     if status:
         query = query.filter(ScanJob.status == status)
@@ -672,6 +777,34 @@ def list_jobs(
     # Omitting limit preserves the existing job board's complete list.
     jobs = query.order_by(ScanJob.created_at.desc(), ScanJob.id).offset(offset).limit(limit).all()
     serialized = [serialize_job(j, omit_config=current_user.get("scope") == "runner") for j in jobs]
+    owner = current_user["github_id"]
+    if (current_user.get("auth_method") == "local" and current_user.get("scope") == "full"
+            and engagement.owner_github_id == owner):
+        owned = [(job, item) for job, item in zip(jobs, serialized) if job.owner_github_id == owner and _requestable_tool(job)]
+        if owned:
+            requested = dict(db.query(AuditLog.resource_id, AuditLog.timestamp).filter(
+                AuditLog.id.in_([_run_request_id(job.id) for job, _ in owned]), AuditLog.github_id == owner,
+                AuditLog.program_id == program_id, AuditLog.resource_type == "scan_job", AuditLog.action == "request_run",
+            ).all())
+            for job, item in owned:
+                if job.id in requested:
+                    item["run_requested_at"] = requested[job.id].replace(tzinfo=timezone.utc).isoformat()
+                elif job.status == "pending":
+                    item["run_requested_at"] = None
+        pending = [(job, item) for job, item in zip(jobs, serialized) if job.owner_github_id == owner
+                   and job.status == "pending" and job.tool_type == _VARDRGATE
+                   and (job.authorization_contract_required or job.managed_approval_id)]
+        linked = [(job, item) for job, item in pending if job.managed_approval_id]
+        if linked:
+            _observe_registered_approvals(db, owner, program_id, linked)
+        eligible = [item for job, item in pending if job.managed_approval_id is None]
+        if eligible:
+            enabled = getattr(request.app.state, "managed_worker_enabled", False)
+            bindings = _active_contact_bindings(db, owner) if enabled else []
+            for item in eligible:
+                item["local_review_installations"] = bindings
+                if not enabled:
+                    item["managed_review_disabled"] = True
     return {"jobs": serialized, "total": total, "limit": limit, "offset": offset}
 
 
@@ -844,7 +977,7 @@ def update_job(
             if execution.state == "active":
                 execution.state = "cancel_requested"
                 db.commit()
-            return {**serialize_job(job, omit_config=current_user.get("scope") == "runner"), "warnings": [], "execution_state": execution.state}
+            return {**serialize_job(job, omit_config=current_user.get("scope") == "runner"), "warnings": [], "execution_state": control.observed_state(execution)}
         raise HTTPException(409, "controlled execution requires owned finalization")
 
     if body.status == job.status and body.status != "running":
@@ -1031,11 +1164,32 @@ def execution_status(job_id: str, current_user: dict = Depends(get_current_user)
     execution = db.query(JobExecution).filter_by(job_id=job_id).first()
     if not execution:
         raise HTTPException(404)
-    state = execution.state
-    if state == "active" and execution.expires_at <= control.now():
-        state = "uncertain"
-    return {**control.binding(execution), "state": state, "status": job.status,
-            "termination_confirmed": execution.state == "cancelled"}
+    state = control.observed_state(execution)
+    receipt = {**control.binding(execution), "state": state, "status": job.status,
+               "termination_confirmed": execution.state == "cancelled"}
+    if (job.authorization_contract_required and job.managed_approval_id
+            and current_user.get("scope") == "full" and current_user["github_id"] == execution.owner):
+        # Read the retained claim, including after enrollment revocation. This
+        # identifier can correlate evidence but cannot authorize another attempt.
+        attempt_id = (db.query(ManagedContract.attempt_id)
+            .join(ManagedApproval, ManagedApproval.id == ManagedContract.approval_record_id)
+            .join(ManagedEnrollment, ManagedEnrollment.id == ManagedApproval.enrollment_id)
+            .filter(ManagedContract.job_id == job.id, ManagedApproval.id == job.managed_approval_id,
+                    ManagedApproval.job_id == job.id, ManagedApproval.engagement_id == job.program_id,
+                    ManagedApproval.owner == execution.owner, ManagedEnrollment.owner == execution.owner,
+                    ManagedEnrollment.runner_id == execution.runner_id, ManagedEnrollment.origin == execution.origin,
+                    ManagedEnrollment.principal_hash == execution.principal_hash)
+            .scalar())
+        if attempt_id and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", attempt_id):
+            receipt["managed_attempt_id"] = attempt_id
+            installations = _active_contact_bindings(db, execution.owner)
+            if installations:
+                receipt["journal_recovery"] = {
+                    "installations": installations, "engagement_id": job.program_id,
+                    "association_sha256": managed_digest({"origin": execution.origin, "runner_id": execution.runner_id,
+                                                         "principal_sha256": execution.principal_hash}),
+                }
+    return receipt
 
 
 @router.post("/jobs/{job_id}/control")
@@ -1067,7 +1221,7 @@ def finish_execution(job_id: str, body: control.FinishControl, request: Request,
     _writable_engagement(job, current_user, db)
     if job.authorization_contract_required or job.managed_approval_id:
         raise HTTPException(409, "managed finalization unsupported by legacy adapter")
-    if execution.state in {"completed", "failed", "cancelled"}:
+    if execution.state in control.TERMINAL_STATES:
         if execution.state != body.outcome:
             raise HTTPException(409, "execution already finalized")
         return {"state": execution.state}
@@ -1154,10 +1308,13 @@ def delete_job(
     if not job:
         raise HTTPException(status_code=404)
     job = control.lock_job(db, job_id, current_user)
-    reservation = db.query(JobExecution).filter_by(job_id=job_id, capacity_reserved=True).first()
-    if reservation is not None:
-        raise HTTPException(409, "unresolved execution capacity cannot be deleted")
     _writable_engagement(job, current_user, db)
+    execution = db.get(JobExecution, job_id)
+    if execution is not None:
+        if execution.capacity_reserved:
+            raise HTTPException(409, "unresolved execution capacity cannot be deleted")
+        if execution.state not in control.TERMINAL_STATES:
+            raise HTTPException(409, "execution must reach a confirmed terminal state before deletion")
     log_action(db, current_user["github_id"], "delete", "scan_job", job_id, job.program_id)
     db.delete(job)
     db.commit()

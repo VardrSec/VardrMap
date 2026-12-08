@@ -69,8 +69,3 @@ binaries reject before contacting a target. Older Runner versions cannot provide
 that guard; upgrade them before enabling these cases. Map accepts legacy uploads
 but a case declaring preflight cannot become conclusive without its bound results.
 Cases without preflight retain existing behavior, and old assessments remain unchanged.
-
-The disposable three-repository acceptance fixture exercises valid/rejected
-sessions, wrong principals, login HTML and redirects with real HTTP, retained
-evidence and job state. It requires no hosted account or production data. See
-[local acceptance](../scripts/integration/README.md).

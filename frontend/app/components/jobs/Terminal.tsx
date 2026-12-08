@@ -2,8 +2,18 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { JobEvent, ScanJobUI, LogLine } from "../../types";
-import { useAppContext } from "../../context/AppContext";
+import { SessionExpiredError, useAppContext } from "../../context/AppContext";
 import { TOOLS, fmtClock, fmtDur } from "./mockData";
+
+const APPROVAL_STATUS = {
+  registered: "Map has a signed approval registered for this job.",
+  revoked: "The signed approval for this job was revoked.",
+  expired: "The signed approval window for this job has expired.",
+  upcoming: "The signed approval window for this job has not opened.",
+  issued: "Map already issued an execution contract for this job.",
+  consumed: "The execution contract for this job has already been consumed.",
+  unavailable: "Map could not verify the linked approval for this job.",
+};
 
 const LINE_COLOR: Record<string, string> = {
   sys:  "#7f849c",
@@ -58,6 +68,84 @@ function ToolGlyph({ tool, color }: { tool: string; color: string }) {
   );
 }
 
+const RECEIPT_UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+
+function ExecutionStatus({ jobId }: { jobId: string }) {
+  const { authFetch } = useAppContext();
+  const [checking, setChecking] = useState(false);
+  const [observation, setObservation] = useState<{ text: string; checkedAt: string; attemptId: string | null; installations: string[]; held: boolean } | null>(null);
+
+  async function check() {
+    setChecking(true);
+    setObservation(null);
+    let text = "Execution status unavailable.";
+    let attemptId: string | null = null;
+    let installations: string[] = [];
+    let held = false;
+    try {
+      const res = await authFetch(`/jobs/${jobId}/execution`, { cache: "no-store" });
+      if (res.ok) {
+        text = "Execution status unavailable. Map returned an invalid receipt.";
+        const receipt = await res.json();
+        if (receipt?.job_id === jobId && typeof receipt.termination_confirmed === "boolean"
+            && receipt.termination_confirmed === (receipt.state === "cancelled")) {
+          switch (receipt.state) {
+            case "active": text = "Runner holds an active execution lease."; break;
+            case "cancel_requested": text = "Stop requested. Awaiting Runner confirmation."; break;
+            case "cancelled": text = "Runner confirmed termination."; break;
+            case "uncertain": text = "Execution outcome uncertain."; break;
+            case "completed": text = "Runner reported completion."; break;
+            case "failed": text = "Runner reported failure."; break;
+            default: throw new Error("Unrecognized execution receipt");
+          }
+          if (typeof receipt.managed_attempt_id === "string"
+              && RECEIPT_UUID.test(receipt.managed_attempt_id)) {
+            attemptId = receipt.managed_attempt_id;
+            if (process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full" && RECEIPT_UUID.test(jobId)
+                && Array.isArray(receipt.journal_recovery?.installations)) {
+              installations = receipt.journal_recovery.installations.filter(
+                (binding: unknown) => typeof binding === "string" && /^[0-9a-f]{64}$/.test(binding));
+              held = !["failed", "completed", "cancelled"].includes(receipt.state);
+            }
+          }
+        }
+      } else if (res.status === 403) {
+        text = "Access to the execution receipt was denied.";
+      } else if (res.status === 404) {
+        text = "No execution receipt available for this job.";
+      } else {
+        text = `Map could not provide the execution receipt (HTTP ${res.status}).`;
+      }
+    } catch (error) {
+      if (error instanceof SessionExpiredError) {
+        text = "Sign in again to check execution status.";
+      } else if (error instanceof TypeError) {
+        text = "Could not reach Map to check execution status.";
+      }
+    }
+    setObservation({ text, attemptId, installations, held, checkedAt: new Date().toLocaleString() });
+    setChecking(false);
+  }
+
+  return (
+    <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs text-muted">
+      <button className="underline" disabled={checking} onClick={check}>
+        {checking ? "Checking execution status…" : "Check execution status"}
+      </button>
+      {observation && <p role="status">{observation.text} Checked {observation.checkedAt}.
+        {observation.attemptId && <span className="block break-all">Managed attempt <code>{observation.attemptId}</code></span>}
+      </p>}
+      {observation && observation.installations.length > 0 && <>
+        {observation.held && <p>Map has no terminal receipt. Local evidence stays held until Runner records a terminal outcome.</p>}
+        {observation.installations.map(binding => <a key={binding} className="block underline"
+          href={`vardrsec-contact-${binding}:recover/${jobId}/${observation.attemptId}`}>
+          Check local evidence on installation {binding.slice(0, 12)}
+        </a>)}
+      </>}
+    </div>
+  );
+}
+
 const POLL_MS = 3000;
 
 type TerminalProps = {
@@ -66,6 +154,7 @@ type TerminalProps = {
   onClose: () => void;
   onRetry: (id: string) => void;
   onCancel: (id: string) => void;
+  onRequestRun: (id: string) => void;
   onDelete: (id: string) => void;
 };
 
@@ -79,7 +168,7 @@ const TOOL_TO_REVIEW_TAB: Record<string, string> = {
   nmap:      "services", // jobs queued before Nmap left the supported toolkit
 };
 
-export default function Terminal({ job, accent, onClose, onRetry, onCancel, onDelete }: TerminalProps) {
+export default function Terminal({ job, accent, onClose, onRetry, onCancel, onRequestRun, onDelete }: TerminalProps) {
   const { authFetch, navigate, dispatch } = useAppContext();
   // Cache tagged with jobId — stale cache from a previous job never renders
   const [eventsCache, setEventsCache] = useState<{ jobId: string; events: JobEvent[] } | null>(null);
@@ -136,6 +225,7 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onDe
   }
 
   const tool = TOOLS[job.tool];
+  const localReview = job.localReview;
   const statusColor =
     job.status === "running" ? accent :
     job.status === "done"    ? "#a6e3a1" :
@@ -168,6 +258,36 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onDe
           </svg>
         </button>
       </div>
+      {process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full" && job.status === "pending"
+        && job.tool === "vardrgate_api_test" && job.requiresManagedAuthorization && localReview && !job.managedApproval
+        && RECEIPT_UUID.test(job.id) && RECEIPT_UUID.test(localReview.engagementId) && (
+        <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
+          <p>No signed approval is registered for this job. An unsigned local review must precede approval.</p>
+          {localReview.disabled && <p>Managed review is disabled on this Map installation.</p>}
+          {!localReview.disabled && localReview.installations.length === 0 && <p>No active installation contact is recorded for this account.</p>}
+          {!localReview.disabled && localReview.installations.filter(binding => typeof binding === "string" && /^[0-9a-f]{64}$/.test(binding))
+            .map(binding => <a key={binding} className="block underline"
+              href={`vardrsec-contact-${binding}:review/${localReview.engagementId}/${job.id}`}>
+              Open unsigned review on installation {binding.slice(0, 12)}
+            </a>)}
+        </div>
+      )}
+      {process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full" && job.status === "pending"
+        && job.tool === "vardrgate_api_test" && job.requiresManagedAuthorization && job.managedApproval && (
+        <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
+          <p>{APPROVAL_STATUS[job.managedApproval.state] ?? APPROVAL_STATUS.unavailable}</p>
+          <p>Checked {new Date(job.managedApproval.observed_at).toLocaleString()}.</p>
+          {job.managedApproval.state === "registered" && <p>Execution still requires current local grants and worker checks.</p>}
+        </div>
+      )}
+      {process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full" && job.runRequestedAt !== undefined && (
+        <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
+          {job.runRequestedAt ? <p>Run requested {new Date(job.runRequestedAt).toLocaleString()}.</p> :
+            job.status === "pending" && <button className="mr-3 underline" onClick={() => onRequestRun(job.id)}>Request run</button>}
+          <span>Map records the request. Approval and launch take place on the installation.</span>
+        </div>
+      )}
+      <ExecutionStatus key={job.id} jobId={job.id} />
 
       {/* progress strip */}
       <div className="flex items-center gap-3 border-b border-[#2e2e2e] bg-[#161616] px-4 py-2">
@@ -223,7 +343,7 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onDe
             <button onClick={() => onRetry(job.id)}
               className="rounded-md border px-3 py-1 font-mono text-[11px] transition"
               style={{ borderColor: `${accent}55`, color: accent }}>
-              re-queue
+              {job.requiresManagedAuthorization ? "Queue for fresh approval" : "re-queue"}
             </button>
           )}
           {job.status === "done" && TOOL_TO_REVIEW_TAB[job.tool] && (

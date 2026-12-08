@@ -1,6 +1,10 @@
 """Local cookies preserve existing tenant checks, and never bypass CSRF/revocation."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import secrets
+import uuid
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,6 +17,12 @@ from auth_methods import auth_methods
 from db import Base, get_db
 from main import app
 from models import (
+    ApiKey,
+    Engagement,
+    ScanJob,
+    ManagedApproval,
+    ManagedContract,
+    JobExecution,
     LocalBootstrap,
     LocalCredential,
     LocalSession,
@@ -66,6 +76,293 @@ def csrf_headers(client):
     result = client.get("/auth/local/session")
     assert result.status_code == 200
     return {"Origin": ORIGIN, "X-CSRF-Token": result.json()["csrfToken"]}
+
+
+@pytest.mark.parametrize("tool,managed", [("httpx", False), ("vardrgate_api_test", True)])
+def test_owner_run_request_is_idempotent_and_never_changes_execution(local_setup, tool, managed):
+    from models import AuditLog
+
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    token = "vmap_" + secrets.token_urlsafe(32)
+    with sessions() as db:
+        db.add(ApiKey(id=str(uuid.uuid4()), github_id=owner, scope="full", key_hash=hashlib.sha256(token.encode()).hexdigest()))
+        db.commit()
+    bearer = {"Authorization": "Bearer " + token}
+    assert login(client).status_code == 200
+    headers = csrf_headers(client)
+    eng, job_id = str(uuid.uuid4()), str(uuid.uuid4())
+    with sessions() as db:
+        db.add(Engagement(id=eng, owner_github_id=owner, name="Request fixture"))
+        db.commit()
+        job = ScanJob(id=job_id, program_id=eng, owner_github_id=owner, status="pending",
+                      tool_type=tool, target_source="scope", authorization_contract_required=managed)
+        db.add(job)
+        db.commit()
+        root = f"/engagements/{eng}/jobs"
+        path = f"{root}/{job_id}/run-request"
+        assert client.post(path, headers=bearer).status_code == 403
+        assert client.get(root).json()["jobs"][0]["run_requested_at"] is None
+        assert client.post(path).status_code == 403
+        job.status = "done"
+        db.commit()
+        assert client.post(path, headers=headers).status_code == 409
+        job.status, job.tool_type = "pending", "nmap"
+        db.commit()
+        assert client.post(path, headers=headers).status_code == 409
+        job.tool_type, job.authorization_contract_required = "httpx", True
+        db.commit()
+        assert client.post(path, headers=headers).status_code == 409
+        job.authorization_contract_required = managed
+        job.tool_type, job.owner_github_id = tool, "other"
+        db.commit()
+        assert client.post(path, headers=headers).status_code == 404
+        assert "run_requested_at" not in client.get(root).json()["jobs"][0]
+        job.owner_github_id = owner
+        db.commit()
+        assert db.query(AuditLog).filter_by(action="request_run").count() == 0
+        reply = client.post(path, headers=headers)
+        assert reply.status_code == 200 and reply.json()["job_id"] == job_id
+        assert client.post(path, headers=headers).json() == reply.json()
+        assert client.get(root).json()["jobs"][0]["run_requested_at"] == reply.json()["requested_at"]
+        db.refresh(job)
+        assert job.status == "pending" and job.managed_approval_id is None and job.upload_token_hash is None
+        assert db.query(ManagedApproval).count() == db.query(ManagedContract).count() == db.query(JobExecution).count() == 0
+        assert db.query(AuditLog).filter_by(action="request_run", github_id=owner, resource_id=job_id, program_id=eng).count() == 1
+
+
+def test_pending_job_observes_only_its_owners_exact_retained_approval(local_setup):
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    assert login(client).status_code == 200
+    engagement, job_id = str(uuid.uuid4()), str(uuid.uuid4())
+    times = {"not_before": "2000-01-01T00:00:00Z", "testing_start": "2000-01-01T00:00:00Z",
+             "expires_at": "2099-01-01T00:00:00Z", "testing_end": "2099-01-01T00:00:00Z"}
+    url = f"/engagements/{engagement}/jobs"
+    with sessions() as db:
+        db.add(Engagement(id=engagement, owner_github_id=owner, name="Approval observation"))
+        db.commit()
+        job = ScanJob(id=job_id, program_id=engagement, owner_github_id=owner,
+                      tool_type="vardrgate_api_test", target_source="scope", status="pending",
+                      authorization_contract_required=True, managed_approval_id="linked")
+        db.add(job)
+        db.commit()
+
+        def item():
+            response = client.get(url)
+            assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+            return response.json()["jobs"][0]
+
+        def state():
+            result = item()
+            assert "local_review_installations" not in result
+            observation = result["managed_approval"]
+            assert set(observation) == {"state", "observed_at"}
+            assert datetime.fromisoformat(observation["observed_at"]).utcoffset() == timedelta(0)
+            return observation["state"]
+
+        assert state() == "unavailable"
+        approval = ManagedApproval(id="linked", approval_id="fixture", issuer="fixture", owner=owner,
+                                   job_id=job_id, engagement_id=engagement, enrollment_id="private",
+                                   authorization_id="fixture", revision=1, envelope={}, plan={},
+                                   context=times, authority_snapshot={}, issued=0, revoked=False)
+        db.add(approval)
+        db.commit()
+        assert state() == "registered"
+        for field, value, expected in (("owner", "different", "unavailable"), ("engagement_id", "other", "unavailable"),
+                                       ("job_id", "other", "unavailable"), ("revoked", True, "revoked"),
+                                       ("context", {**times, "testing_end": "2001-01-01T00:00:00Z"}, "expired"),
+                                       ("context", {**times, "expires_at": "2001-01-01T00:00:00Z"}, "expired"),
+                                       ("context", {**times, "not_before": "2098-01-01T00:00:00Z"}, "upcoming"),
+                                       ("context", {}, "unavailable")):
+            old = getattr(approval, field)
+            setattr(approval, field, value)
+            db.commit()
+            assert state() == expected
+            setattr(approval, field, old)
+        approval.issued = 1
+        db.commit()
+        assert state() == "unavailable"
+        contract = ManagedContract(id="contract", job_id=job_id, approval_record_id=approval.id,
+                                   ordinal=1, attempt_id="attempt", fence=1, envelope={}, consumed=False)
+        db.add(contract)
+        db.commit()
+        assert state() == "issued"
+        contract.consumed = True
+        db.commit()
+        assert state() == "consumed"
+        contract.approval_record_id = "other"
+        db.commit()
+        assert state() == "unavailable"
+        assert db.get(ManagedApproval, "linked").issued == 1 and db.get(ManagedContract, "contract").consumed
+        assert db.get(ScanJob, job_id).status == "pending" and db.query(JobExecution).count() == 0
+        job.status = "running"
+        db.commit()
+        assert "managed_approval" not in item()
+
+
+def test_unsigned_review_bindings_require_an_eligible_job_and_local_owner(local_setup, monkeypatch):
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    assert login(client).status_code == 200
+    binding = "c" * 64
+    engagement, selected, other = [str(uuid.uuid4()) for _ in range(3)]
+    with sessions() as db:
+        db.add(User(github_id="other-owner", username="other-owner"))
+        db.add(Engagement(id=engagement, owner_github_id=owner, name="Unsigned review"))
+        db.commit()
+        for job_id, principal in ((selected, owner), (other, "other-owner")):
+            db.add(ScanJob(id=job_id, program_id=engagement, owner_github_id=principal,
+                           tool_type="vardrgate_api_test", target_source="scope",
+                           authorization_contract_required=True, config={}, status="pending"))
+        contact = ApiKey(github_id=owner, scope="contact", key_hash="c"*64, installation_binding=binding)
+        db.add(contact)
+        db.commit()
+
+        def jobs():
+            response = client.get(f"/engagements/{engagement}/jobs")
+            assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+            return {row["id"]: row for row in response.json()["jobs"]}
+
+        disabled = jobs()[selected]
+        assert disabled["managed_review_disabled"] and disabled["local_review_installations"] == []
+        monkeypatch.setattr(app.state, "managed_worker_enabled", True, raising=False)
+        rows = jobs()
+        assert rows[selected]["local_review_installations"] == [binding]
+        assert "local_review_installations" not in rows[other] and "managed_approval" not in rows[other]
+        assert "managed_approval" not in rows[selected]
+        contact.revoked_at = datetime.now(timezone.utc)
+        db.commit()
+        assert jobs()[selected]["local_review_installations"] == []
+        job = db.get(ScanJob, selected)
+        for field, value in (("status", "running"), ("tool_type", "httpx"),
+                             ("authorization_contract_required", False), ("managed_approval_id", "existing")):
+            prior = getattr(job, field)
+            setattr(job, field, value)
+            db.commit()
+            assert "local_review_installations" not in jobs()[selected]
+            setattr(job, field, prior)
+        db.rollback()
+
+
+def test_contact_registration_resume_contact_and_offline_revocation(local_setup):
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    login(client)
+    headers = csrf_headers(client)
+    token = "vmct_" + secrets.token_urlsafe(32)
+    bearer = {"Authorization": "Bearer " + token}
+    payload = {"key_id": str(uuid.uuid4()), "binding": "a" * 64,
+               "verifier": hashlib.sha256(token.encode()).hexdigest()}
+    path = "/auth/apikeys/contact"
+    assert client.post(path, json=payload).status_code == 403
+    for _ in range(2):
+        response = client.post(path, json=payload, headers=headers)
+        assert response.status_code == 200
+        assert response.json() == {"owner": owner, "id": payload["key_id"], "binding": payload["binding"], "scope": "contact"}
+    assert client.post(path, json={**payload, "key_id": str(uuid.uuid4())}, headers=headers).status_code == 409
+    assert len(client.get("/auth/apikeys").json()["keys"]) == 1
+    assert client.get("/installation/contact", headers=bearer).json() == response.json()
+    assert client.post("/installation/contact", headers=bearer).json() == response.json()
+    assert client.delete("/auth/apikeys/" + payload["key_id"], headers=headers).status_code == 200
+    assert client.post("/installation/contact", headers=bearer).status_code == 401
+    assert client.post(path, json=payload, headers=headers).status_code == 409
+    new_token = "vmct_" + secrets.token_urlsafe(32)
+    replacement = {**payload, "predecessor": payload["key_id"], "key_id": str(uuid.uuid4()),
+                   "verifier": hashlib.sha256(new_token.encode()).hexdigest()}
+    assert client.post(path, json={**replacement, "predecessor": str(uuid.uuid4())}, headers=headers).status_code == 409
+    assert client.post(path, json=replacement, headers=headers).status_code == 200
+    assert client.post(path, json=replacement, headers=headers).status_code == 200
+    assert client.get("/installation/contact", headers=bearer).status_code == 401
+    assert client.get("/installation/contact", headers={"Authorization": "Bearer " + new_token}).json()["id"] == replacement["key_id"]
+
+
+def test_contact_rotation_activation_revocation_and_explicit_reconnect(local_setup):
+    client, sessions = local_setup
+    initialize(sessions)
+    login(client)
+    binding = "a" * 64
+    current = str(uuid.uuid4())
+    old = "vmct_" + secrets.token_urlsafe(32)
+    new = "vmct_" + secrets.token_urlsafe(32)
+    verifier = hashlib.sha256(new.encode()).hexdigest()
+    headers = csrf_headers(client)
+    assert client.post("/auth/apikeys/contact", headers=headers, json={
+        "binding": binding, "key_id": current, "verifier": hashlib.sha256(old.encode()).hexdigest(),
+    }).is_success
+
+    def begin(key, action):
+        return client.post(f"/auth/apikeys/contact/{key}/operations/{action}", headers=csrf_headers(client)).json()["id"]
+
+    def step(operation, name, key):
+        proof = hmac.digest(hashlib.sha256(key.encode()).digest(),
+                            f"{operation}:{binding}:{name}:{verifier}".encode(), "sha256").hex()
+        return client.post(f"/auth/apikeys/contact-operations/{operation}/{name}", headers=csrf_headers(client),
+                           json={"verifier": verifier, "proof": proof})
+
+    def identity(key):
+        return client.get("/installation/contact", headers={"Authorization": "Bearer " + key})
+
+    def report_candidate(operation, token):
+        return client.post("/installation/contact", headers={"X-Contact-Operation": operation,
+                           "Authorization": "Bearer " + token})
+
+    path = f"/auth/apikeys/contact/{binding}/{current}"
+    op = begin(current, "rotate")
+    assert begin(current, "rotate") == op
+    assert step(op, "stage", old).status_code == 403  # browser session precedes request
+    login(client)
+    assert step(op, "stage", new).status_code == 403
+    assert step(op, "stage", old).json()["stage"] == "staged"
+    assert identity(old).is_success and identity(new).status_code == 401
+    assert step(op, "activate", new).status_code == 409
+    assert report_candidate(str(uuid.uuid4()), new).status_code == 401
+    assert report_candidate(op, old).status_code == 401
+    with sessions() as db:
+        db.get(ApiKey, current).contact_expires = local_auth.now() - timedelta(seconds=1)
+        db.commit()
+    assert report_candidate(op, new).status_code == 401
+    assert step(op, "activate", new).status_code == 409
+    assert identity(old).is_success
+
+    expired, op = op, begin(current, "rotate")
+    assert op != expired
+    login(client)
+    assert step(op, "stage", old).is_success
+    assert report_candidate(op, new).json() == {
+        "id": op, "binding": binding, "scope": "contact", "owner": identity(old).json()["owner"]}
+    assert identity(old).is_success and identity(new).status_code == 401
+    assert report_candidate(expired, new).status_code == 401
+    assert client.delete(path, headers=csrf_headers(client)).is_success
+    assert step(op, "activate", new).status_code == 404
+    assert identity(old).status_code == identity(new).status_code == 401
+
+    cleanup = begin(current, "cleanup")
+    login(client)
+    assert client.post(f"/auth/apikeys/contact-operations/{cleanup}/removed", headers=csrf_headers(client),
+                       json={"binding": binding, "key_id": current}).is_success
+    assert client.get("/auth/apikeys").json()["revoked_contacts"][0]["host_cleanup_confirmed"]
+    op = begin(current, "reconnect")
+    login(client)
+    assert step(op, "stage", new).json()["stage"] == "staged"
+    assert step(op, "activate", old).status_code == 403
+    assert report_candidate(op, new).json()["id"] == op
+    for _ in range(2):
+        assert step(op, "activate", new).json()["key_id"] == op
+    assert client.delete(path, headers=csrf_headers(client)).status_code == 404
+    assert identity(old).status_code == 401 and identity(new).json()["id"] == op
+    assert step(op, "finish", new).json() == {"id": op, "finished": True}
+    assert client.get("/auth/apikeys").json()["keys"][0]["operation"] is None
+
+    previous, new = new, "vmct_" + secrets.token_urlsafe(32)
+    verifier = hashlib.sha256(new.encode()).hexdigest()
+    op = begin(op, "rotate")
+    login(client)
+    assert step(op, "stage", previous).is_success
+    assert report_candidate(op, new).json()["id"] == op
+    assert identity(previous).is_success
+    assert step(op, "activate", new).is_success
+    assert identity(previous).status_code == 401 and identity(new).json()["id"] == op
 
 
 def test_bootstrap_is_once_and_uses_existing_owner_membership(local_setup):

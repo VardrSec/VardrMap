@@ -12,7 +12,7 @@ from test_migrations import BACKEND, database, migrate  # noqa: F401
 
 @pytest.mark.parametrize(
     "scenario",
-    ["failed_logins", "login_recovery", "password_changes", "active_request"],
+    ["failed_logins", "login_recovery", "password_changes", "active_request", "contact_rotation"],
 )
 def test_local_auth_concurrency(database, scenario):  # noqa: F811 - imported pytest fixture
     _, url = database

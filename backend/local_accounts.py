@@ -2,6 +2,7 @@
 
 import argparse
 import getpass
+import json
 import secrets
 import sys
 
@@ -32,7 +33,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("init", "reset-password"))
     parser.add_argument("--username", required=True)
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--password-stdin", action="store_true",
+                        help="Read the installer's password from its private JSON pipe")
+    source.add_argument(
         "--generate-password",
         action="store_true",
         help="Generate and display a password once in this terminal",
@@ -41,7 +45,20 @@ def main() -> None:
     if "local" not in auth_methods():
         parser.error("Enable local in VARDRMAP_AUTH_METHODS before account setup")
     try:
-        if args.generate_password:
+        if args.password_stdin:
+            if args.action != "init" or sys.stdin.isatty():
+                raise ValueError("A private installer pipe is required for initial account setup")
+            try:
+                raw = sys.stdin.buffer.read(2049)
+                if len(raw) > 2048:
+                    raise ValueError
+                password = json.loads(raw)
+                if not isinstance(password, str):
+                    raise ValueError
+                validate_password(password)
+            except (ValueError, UnicodeError):
+                raise ValueError("Invalid password in installer pipe") from None
+        elif args.generate_password:
             password = secrets.token_urlsafe(32)
             validate_password(password)
         else:

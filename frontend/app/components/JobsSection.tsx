@@ -58,6 +58,12 @@ function mapToUI(job: ScanJob): ScanJobUI {
     source:    job.target_source,
     config:    job.config,
     assessment: job.assessment,
+    localReview: Array.isArray(job.local_review_installations)
+      ? { engagementId: job.program_id, installations: job.local_review_installations, disabled: job.managed_review_disabled === true }
+      : undefined,
+    requiresManagedAuthorization: job.authorization_contract_required === true,
+    managedApproval: job.managed_approval,
+    runRequestedAt: job.run_requested_at,
     status:    job.status as ScanJobUI["status"],
     targets:   0,
     progress,
@@ -341,6 +347,25 @@ export default function JobsSection({
     } catch { flash("Failed to delete profile."); }
   }
 
+  async function requestRun(id: string) {
+    try {
+      const response = await authFetch(`/engagements/${engagementId}/jobs/${id}/run-request`, { method: "POST" });
+      if (!response.ok) {
+        flash(response.status === 409 ? "This job can no longer receive a run request." : "Run request unconfirmed. Refresh Jobs to check.");
+        await loadJobs();
+        return;
+      }
+      const receipt = await response.json();
+      if (receipt.job_id !== id || typeof receipt.requested_at !== "string" || !Number.isFinite(Date.parse(receipt.requested_at))) {
+        flash("Run request unconfirmed. Refresh Jobs to check.");
+        return;
+      }
+      setJobs(previous => previous.map(job => job.id === id ? { ...job, runRequestedAt: receipt.requested_at } : job));
+    } catch {
+      flash("Run request unconfirmed. Refresh Jobs to check.");
+    }
+  }
+
   async function cancel(id: string) {
     try {
       const res = await authFetch(`/jobs/${id}`, {
@@ -349,15 +374,25 @@ export default function JobsSection({
       });
       if (!res.ok) {
         const err = await res.json().catch(() => null) as { detail?: string } | null;
-        flash(`Failed to cancel job${err?.detail ? `: ${err.detail}` : "."}`);
+        flash(res.status >= 500 || res.status === 408
+          ? "Cancellation outcome unknown for this job."
+          : `Failed to cancel job${err?.detail ? `: ${err.detail}` : "."}`);
         return;
       }
-      const updated: ScanJob = await res.json();
+      const updated: ScanJob & { execution_state?: string } = await res.json();
+      if (updated.id !== id) {
+        flash("Cancellation outcome unknown for this job.");
+        return;
+      }
       setJobs((p) => p.map((j) => (j.id === id ? mapToUI(updated) : j)));
-      flash(updated.status === "failed"
-        ? "Job cancelled."
-        : "Cancellation requested; waiting for Runner confirmation.");
-    } catch { flash("Failed to cancel job."); }
+      if (updated.status === "running" && updated.execution_state === "cancel_requested") {
+        flash("Stop requested. Awaiting Runner confirmation.");
+      } else if (updated.status === "failed") {
+        flash("Map reports the job as failed. Runner termination is unconfirmed.");
+      } else {
+        flash("Cancellation outcome unknown for this job.");
+      }
+    } catch { flash("Cancellation outcome unknown for this job."); }
   }
 
   async function retry(id: string) {
@@ -370,6 +405,7 @@ export default function JobsSection({
           tool_type:     original.tool,
           target_source: original.source,
           config:        original.config,
+          ...(original.requiresManagedAuthorization ? { authorization_contract_required: true } : {}),
         }),
       });
       if (!res.ok) {
@@ -381,7 +417,7 @@ export default function JobsSection({
       const ui = mapToUI(created);
       setJobs((p) => [ui, ...p]);
       setActiveId(ui.id);
-      flash("Job re-queued.");
+      flash(original.requiresManagedAuthorization ? "New managed job queued. A fresh approval is required." : "Job re-queued.");
     } catch { flash("Failed to re-queue job."); }
   }
 
@@ -499,6 +535,7 @@ export default function JobsSection({
               onClose={() => pref("showTerminal", false)}
               onRetry={retry}
               onCancel={cancel}
+              onRequestRun={requestRun}
               onDelete={deleteJob}
             />
           ) : (
