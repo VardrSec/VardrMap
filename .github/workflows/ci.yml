@@ -170,16 +170,6 @@ jobs:
           --runner .integration/runner --gate .integration/gate
           --runner-python .integration/runner-venv/bin/python
           --output "${{ runner.temp }}"
-      - name: Retain integration verdict and source manifest
-        if: always() && github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v7
-        with:
-          name: api-integration-verdict
-          path: |
-            ${{ runner.temp }}/vardr-integration-*/acceptance-results.json
-            ${{ runner.temp }}/vardr-integration-*/sources.json
-          if-no-files-found: ignore
-          retention-days: 1
 
   browser:
     needs: changes
@@ -216,15 +206,6 @@ jobs:
       - name: Verify nonce-based report-only CSP in Firefox
         working-directory: frontend
         run: npx playwright test --config playwright.csp-firefox.config.ts e2e/engagement.spec.ts --grep "unauthenticated browser presents GitHub login"
-      - name: Retain failure traces
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: browser-acceptance-failure
-          path: |
-            frontend/playwright-report
-            frontend/test-results
-          retention-days: 1
 
   frontend:
     needs: changes
