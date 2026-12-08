@@ -317,7 +317,8 @@ of the host-generated secret). Cookie authentication requires the verified origi
 and CSRF token. The response contains the key ID, binding, owner and scope.
 Identical retries return the same identity. A conflicting or revoked binding
 returns 409. Explicit reconnection includes the exact revoked `predecessor` ID,
-a new ID and a fresh verifier.
+a new ID and a fresh verifier. Sign in on the host after the latest revocation
+and submit the replacement within 15 minutes of sign-in.
 
 ### `GET /auth/apikeys/contact/{binding}`
 
@@ -358,7 +359,9 @@ replacement by installation binding and exact key ID, including while the host i
 The host presents its contact credential as a bearer token. GET verifies the
 bound identity without changing the contact time. POST records contact for that
 same installation after host activation. Both return ID, owner, binding and scope.
-Job and administrative endpoints reject this credential.
+Job and administrative endpoints reject this credential. A host can send
+`X-Contact-Identity: <key_id>:<binding>` on either request. A revoked bearer
+matching that identity receives 410. An unrecognized bearer receives 401.
 
 **Response**
 ```json

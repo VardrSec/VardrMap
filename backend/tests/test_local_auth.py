@@ -264,13 +264,29 @@ def test_contact_registration_resume_contact_and_offline_revocation(local_setup)
     assert len(client.get("/auth/apikeys").json()["keys"]) == 1
     assert client.get("/installation/contact", headers=bearer).json() == response.json()
     assert client.post("/installation/contact", headers=bearer).json() == response.json()
+    api_key = client.post("/auth/apikeys", json={"label": "owner key"}, headers=headers).json()["token"]
+    assert client.delete("/auth/apikeys/" + payload["key_id"], headers={"Authorization": "Bearer " + api_key}).status_code == 403
+    assert client.get("/installation/contact", headers=bearer).is_success
     assert client.delete("/auth/apikeys/" + payload["key_id"], headers=headers).status_code == 200
     assert client.post("/installation/contact", headers=bearer).status_code == 401
+    identity_hint = {"X-Contact-Identity": f"{payload['key_id']}:{payload['binding']}"}
+    for method in (client.get, client.post):
+        assert method("/installation/contact", headers={**bearer, **identity_hint}).status_code == 410
+        assert method("/installation/contact", headers={**bearer, "X-Contact-Identity": "different"}).status_code == 401
     assert client.post(path, json=payload, headers=headers).status_code == 409
     new_token = "vmct_" + secrets.token_urlsafe(32)
     replacement = {**payload, "predecessor": payload["key_id"], "key_id": str(uuid.uuid4()),
                    "verifier": hashlib.sha256(new_token.encode()).hexdigest()}
     assert client.post(path, json={**replacement, "predecessor": str(uuid.uuid4())}, headers=headers).status_code == 409
+    assert client.post(path, json=replacement, headers=headers).status_code == 403
+    login(client)
+    headers = csrf_headers(client)
+    # A second offline revocation cancels a reconnect even after the host signed in.
+    assert client.delete(f"{path}/{payload['binding']}/{payload['key_id']}", headers=headers).is_success
+    assert client.post(path, json=replacement, headers=headers).status_code == 403
+    assert client.get("/installation/contact", headers=bearer).status_code == 401
+    login(client)
+    headers = csrf_headers(client)
     assert client.post(path, json=replacement, headers=headers).status_code == 200
     assert client.post(path, json=replacement, headers=headers).status_code == 200
     assert client.get("/installation/contact", headers=bearer).status_code == 401
