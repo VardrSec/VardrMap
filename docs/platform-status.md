@@ -1,7 +1,7 @@
 # Platform and Runner observations
 
-Settings displays API/database readiness and account-owned Runner heartbeat
-reports. It refreshes read-only observations every 30 seconds, with an eight-second
+Settings displays API/database readiness, account-owned Runner heartbeat reports
+and, in VardrSec Full, installation contact. It refreshes read-only observations every 30 seconds, with an eight-second
 request deadline and a manual **Refresh status** button. This starts no scans,
 worker, installation, repair or update operation. Manual Runner commands remain
 explicitly invoked; managed workers require separate configuration and startup.
@@ -24,7 +24,15 @@ or uncertain timing. A recent heartbeat does not prove an active worker or every
 tool mode. Tool details describe the displayed historical report, including when
 that report is stale; they are not independent verification of the host.
 
-Both cards expire fetched observations after 60 seconds. The UI ages timestamps
+In Full, **Settings → Connect Runner** shows the last confirmed contact for each
+installation enrolled by the account. Full setup enrolls a contact-only credential
+automatically. Resume interrupted enrollment on the installation host with
+`vardrsec finish-setup`. A contact record confirms that the host reached Map at the
+reported time. Runner heartbeats are separate reports, and execution requires
+separate authorization. **Advanced manual connection and recovery** contains the
+manual Runner-key workflow.
+
+The backend and Runner heartbeat cards expire fetched observations after 60 seconds. The UI ages timestamps
 locally even while another request is pending; a failed refresh replaces previous
 success rather than leaving it green. Missing/ambiguous timestamps or more than
 five seconds of apparent future clock skew show unknown. The Jobs execution link

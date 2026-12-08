@@ -18,7 +18,9 @@ compatibility does not mean that a Community release has been published.
 
 To organize a HackerOne program in Full, sign in, create your first **Bug Bounty**
 engagement, and preview the program’s CSV in **Scope**. You can do this directly
-in the dashboard. Full already includes VardrRunner.
+in the dashboard. Full includes VardrRunner and enrolls installation contact
+during setup. Settings shows the last confirmed contact. Execution requires
+separate authorization.
 
 For a CLI-only installation without Map or PostgreSQL, follow the distribution’s
 [Mapless workflow](https://github.com/VardrSec/VardrSec/blob/main/docs/mapless.md).
