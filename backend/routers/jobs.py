@@ -798,14 +798,59 @@ def list_jobs(
         if linked:
             _observe_registered_approvals(db, owner, program_id, linked)
         eligible = [item for job, item in pending if job.managed_approval_id is None]
-        if eligible:
+        if eligible or linked:
             enabled = getattr(request.app.state, "managed_worker_enabled", False)
             bindings = _active_contact_bindings(db, owner) if enabled else []
             for item in eligible:
                 item["local_review_installations"] = bindings
                 if not enabled:
                     item["managed_review_disabled"] = True
+            if enabled:
+                for _, item in linked:
+                    item["local_context_installations"] = bindings
     return {"jobs": serialized, "total": total, "limit": limit, "offset": offset}
+
+
+_LOCAL_CONTEXT_UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+
+
+@router.get("/engagements/{engagement_id}/jobs/{job_id}/local-context/{binding}")
+def local_job_context(
+    engagement_id: str,
+    job_id: str,
+    binding: str,
+    request: Request,
+    response: Response,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    control.no_store(response)
+    unavailable = HTTPException(404, "Job unavailable", headers={"Cache-Control": "no-store"})
+    if (current_user.get("auth_method") != "local" or current_user.get("scope") != "full"
+            or not getattr(request.app.state, "managed_worker_enabled", False)
+            or not _LOCAL_CONTEXT_UUID.fullmatch(job_id) or not _LOCAL_CONTEXT_UUID.fullmatch(engagement_id)
+            or not re.fullmatch(r"[0-9a-f]{64}", binding)):
+        raise unavailable
+    owner = current_user["github_id"]
+    contact = db.query(ApiKey.id).filter_by(
+        github_id=owner, scope="contact", installation_binding=binding, revoked_at=None,
+    ).exists()
+    job = (
+        db.query(ScanJob)
+        .join(Engagement, Engagement.id == ScanJob.program_id)
+        .filter(
+            ScanJob.id == job_id, ScanJob.program_id == engagement_id, ScanJob.owner_github_id == owner,
+            Engagement.owner_github_id == owner, ScanJob.status == "pending", ScanJob.tool_type == _VARDRGATE,
+            contact,
+        )
+        .first()
+    )
+    if not job or not job.managed_approval_id:
+        raise unavailable
+    observation = {}
+    _observe_registered_approvals(db, owner, engagement_id, [(job, observation)])
+    return {"job_id": job_id, "engagement_id": engagement_id, "binding": binding,
+            "approval_state": observation["managed_approval"]["state"]}
 
 
 @router.get("/jobs/pending")

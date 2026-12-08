@@ -250,6 +250,10 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onRe
   const localReview = job.localReview;
   const reviewInstallations = localReview?.installations.filter(
     binding => typeof binding === "string" && /^[0-9a-f]{64}$/.test(binding)) ?? [];
+  const localContext = job.localContext;
+  const contextInstallations = localContext && RECEIPT_UUID.test(job.id) && RECEIPT_UUID.test(localContext.engagementId)
+    ? localContext.installations.filter(binding => typeof binding === "string" && /^[0-9a-f]{64}$/.test(binding))
+    : [];
   const isFull = process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full";
   const isManagedGate = isFull && job.tool === "vardrgate_api_test" && job.requiresManagedAuthorization;
   const statusColor =
@@ -308,8 +312,12 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onRe
         <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
           <p>{APPROVAL_STATUS[job.managedApproval.state] ?? APPROVAL_STATUS.unavailable}</p>
           <p>Checked {new Date(job.managedApproval.observed_at).toLocaleString()}.</p>
+          {localContext && contextInstallations.map(binding => <a key={binding} className="block underline"
+              href={`vardrsec-contact-${binding}:context/${localContext.engagementId}/${job.id}`}>
+              Check local job status on installation {binding.slice(0, 12)}
+            </a>)}
           {job.managedApproval.state === "registered" && (
-            <p>Use this job ID in the local owner workflow on the installation. Launch still requires current local authorization and successful worker checks.</p>
+            <p>{contextInstallations.length ? "The local helper checks job status. Use the copied job ID if the link is unavailable." : "Use this job ID in the local owner workflow on the installation."} Launch still requires current local authorization and successful worker checks.</p>
           )}
         </div>
       )}

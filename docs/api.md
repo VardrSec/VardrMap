@@ -1307,6 +1307,20 @@ Runner-scoped API keys receive job metadata with an empty `config` on this
 historical list and on job status update responses. Pending-job handoff and
 successful claim still deliver the full config to the Runner executing that job.
 
+### `GET /engagements/{engagement_id}/jobs/{job_id}/local-context/{binding}`
+
+Observe the current Map approval state for one pending managed Gate job with a
+registered approval. The endpoint requires a local owner session, canonical
+engagement and job IDs, and the binding digest of that owner's active installation
+contact. An unavailable job, installation or managed profile returns
+`404`. Successful responses contain `job_id`, `engagement_id`, `binding` and
+`approval_state` and are served with `Cache-Control: no-store`.
+
+On supported Full installations, the Jobs list can include
+`local_context_installations` for an eligible job. The local helper uses the
+selected binding to retrieve the current status. Launch still requires the
+operator's explicit local authorization and successful worker checks.
+
 ### `GET /jobs/pending`
 Return `pending` jobs in engagements accessible with write permission to the authenticated user that are eligible to run now, oldest first. Read by `vardrrunner jobs run`, which executes what it returns once and exits; nothing polls in the background.
 

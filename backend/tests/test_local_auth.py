@@ -245,6 +245,82 @@ def test_unsigned_review_bindings_require_an_eligible_job_and_local_owner(local_
         db.rollback()
 
 
+def test_local_job_context_is_fresh_and_bound_to_one_owned_pending_job(local_setup, monkeypatch):
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    assert login(client).status_code == 200
+    engagement, job_id, sibling_id = (str(uuid.uuid4()) for _ in range(3))
+    binding = "a" * 64
+    params = {"engagement_id": engagement, "binding": binding}
+    route = "/engagements/{engagement_id}/jobs/{job_id}/local-context/{binding}"
+    path = route.format(job_id=job_id, **params)
+
+    with sessions() as db:
+        db.add(User(github_id="other-owner", username="other-owner"))
+        db.add(Engagement(id=engagement, owner_github_id=owner, name="Local context"))
+        db.commit()
+        job = ScanJob(id=job_id, program_id=engagement, owner_github_id=owner, status="pending",
+                      tool_type="vardrgate_api_test", target_source="scope", authorization_contract_required=True,
+                      config={"test_case_id": "private-case"}, managed_approval_id="context-approval")
+        sibling = ScanJob(id=sibling_id, program_id=engagement, owner_github_id=owner, status="pending",
+                          tool_type="vardrgate_api_test", target_source="scope", authorization_contract_required=True)
+        contact = ApiKey(github_id=owner, scope="contact", key_hash="c" * 64, installation_binding=binding)
+        db.add_all([job, sibling, contact])
+        db.commit()
+        approval = ManagedApproval(id="context-approval", approval_id="fixture", issuer="fixture", owner=owner,
+                                   job_id=job_id, engagement_id=engagement, enrollment_id="private",
+                                   authorization_id="fixture", revision=1, envelope={}, plan={}, context={
+                                       "not_before": "2000-01-01T00:00:00Z", "testing_start": "2000-01-01T00:00:00Z",
+                                       "expires_at": "2099-01-01T00:00:00Z", "testing_end": "2099-01-01T00:00:00Z",
+                                   }, authority_snapshot={}, issued=0, revoked=False)
+        db.add(approval)
+        db.commit()
+
+        def jobs():
+            rows = client.get(f"/engagements/{engagement}/jobs").json()["jobs"]
+            return {row["id"]: row for row in rows}
+
+        assert client.get(path).status_code == 404
+        assert "local_context_installations" not in jobs()[job_id]
+        monkeypatch.setattr(app.state, "managed_worker_enabled", True, raising=False)
+        assert jobs()[job_id]["local_context_installations"] == [binding]
+        assert "local_review_installations" not in jobs()[job_id]
+        assert "local_context_installations" not in jobs()[sibling_id]
+        assert jobs()[sibling_id]["local_review_installations"] == [binding]
+        response = client.get(path)
+        assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+        assert response.json() == {**params, "job_id": job_id, "approval_state": "registered"}
+
+        for wrong in ({**params, "engagement_id": str(uuid.uuid4())}, {**params, "binding": "b" * 64},
+                      {**params, "binding": binding.upper()}, {**params, "engagement_id": "A" + engagement[1:]}):
+            assert client.get(route.format(job_id=job_id, **wrong)).status_code == 404
+        assert client.get(route.format(job_id=sibling_id, **params)).status_code == 404
+        assert client.get(path, headers={"Authorization": f"Bearer {mint_token()}"}).status_code == 404
+
+        engagement_row = db.get(Engagement, engagement)
+        for row, field, value in ((engagement_row, "owner_github_id", "other-owner"),
+                                  (job, "owner_github_id", "other-owner"), (job, "status", "running")):
+            prior = getattr(row, field)
+            setattr(row, field, value)
+            db.commit()
+            assert client.get(path).status_code == 404
+            setattr(row, field, prior)
+            db.commit()
+
+        approval.revoked = True
+        db.commit()
+        assert client.get(path).json()["approval_state"] == "revoked"
+        assert db.get(ScanJob, job_id).status == "pending"
+        assert db.get(ManagedApproval, approval.id).issued == 0
+        assert db.query(ManagedContract).count() == db.query(JobExecution).count() == 0
+
+        contact.revoked_at = datetime.now(timezone.utc)
+        db.commit()
+        response = client.get(path)
+        assert response.status_code == 404 and response.headers["cache-control"] == "no-store"
+        assert jobs()[job_id]["local_context_installations"] == []
+
+
 def test_contact_registration_resume_contact_and_offline_revocation(local_setup):
     client, sessions = local_setup
     owner = initialize(sessions)
