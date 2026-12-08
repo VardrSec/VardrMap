@@ -16,11 +16,13 @@ from managed_wire import WireRefused, digest
 from models import (
     Engagement,
     JobExecution,
+    ManagedApproval,
     ManagedContract,
     ManagedEnrollment,
     ManagedRuntime,
     ManagedRuntimeAttempt,
     ManagedStop,
+    ScanJob,
 )
 from tests import test_managed_runtime_http as m
 from tests import test_managed_runtime_sequence as finite
@@ -255,6 +257,107 @@ def test_discovery_excludes_stopped_and_stale_approved_jobs(persistent):
         engagements.release_stop_work("eng-1", owner, db)
     assert jobs() == []
     assert m.state(h) == before
+
+
+def selected_runtime(h, job_id):
+    h.registration["limits"].update(max_attempts="1", selected_job_id=job_id)
+    assert m.post(h, "/register", h.registration, h.owner).status_code == 409
+    owner = m.login(h)
+    response = m.post(h, "/register", h.registration, owner)
+    assert response.status_code == 200, response.text
+    admission = response.json()
+    h.admission_sha = admission["admission_sha256"]
+    assert admission["limits"]["selected_job_id"] == job_id
+    assert m.post(h, "/register", h.registration, owner).json() == admission
+    h.selected_owner = owner
+    return {
+        "runtime_id": m.RUNTIME_ID,
+        "runtime_sha256": h.sha,
+        "admission_sha256": h.admission_sha,
+    }
+
+
+def selected_claim_state(h):
+    with Session(h.s["engine"]) as db:
+        engagement = db.get(Engagement, "eng-1")
+        return (
+            db.query(ScanJob.id, ScanJob.status).order_by(ScanJob.id).all(),
+            db.query(ManagedApproval.job_id, ManagedApproval.issued)
+            .order_by(ManagedApproval.job_id).all(),
+            db.query(ManagedContract).count(),
+            db.query(JobExecution).count(),
+            db.query(ManagedRuntimeAttempt).count(),
+            engagement.targets_spent,
+            engagement.duration_allocated,
+        )
+
+
+def test_selected_runtime_refuses_other_jobs_and_unbound_claims(persistent):
+    h = persistent
+    finite.next_job(h)
+    runtime = selected_runtime(h, "job-2")
+    pending = {**h.pending, **runtime, "cursor": {"last_sequence": "0", "phase": "idle"}}
+    reply = h.client.post("/jobs/managed/pending", json=pending, headers=h.headers)
+    assert reply.status_code == 200
+    assert [job["id"] for job in reply.json()["jobs"]] == ["job-2"]
+    assert reply.json()["next_after"] is None
+
+    changed = copy.deepcopy(h.registration)
+    del changed["limits"]["selected_job_id"]
+    assert m.post(h, "/register", changed, h.selected_owner).status_code == 409
+
+    before = selected_claim_state(h)
+    for job_id, payload in (
+        ("job-1", {**h.body, **runtime, "runtime_sequence": "1"}),
+        ("job-1", h.body),
+        ("job-2", h.body),
+    ):
+        reply = h.client.post(f"/jobs/{job_id}/managed/claim", json=payload, headers=h.headers)
+        assert reply.status_code == 409, reply.text
+    assert selected_claim_state(h) == before
+
+    claim(h, "job-2")
+    confirm(h)
+    reply = h.client.post(
+        "/jobs/job-2/managed/claim",
+        json={**h.body, **runtime, "runtime_sequence": "1"},
+        headers=h.headers,
+    )
+    assert reply.status_code == 409
+    with Session(h.s["engine"]) as db:
+        assert db.get(ScanJob, "job-1").status == "pending"
+        assert db.query(ManagedRuntimeAttempt.job_id).all() == [("job-2",)]
+        assert db.query(ManagedContract).one().consumed is True
+
+
+@pytest.mark.parametrize("state", ["missing", "revoked", "expired", "issued"])
+def test_unavailable_selection_never_substitutes_another_job(persistent, state):
+    h = persistent
+    finite.next_job(h)
+    job_id = "missing" if state == "missing" else "job-1"
+    runtime = selected_runtime(h, job_id)
+    if state == "expired":
+        h.s["wall"][0] += timedelta(minutes=1)
+    elif state in {"revoked", "issued"}:
+        with Session(h.s["engine"]) as db:
+            approval = db.query(ManagedApproval).filter_by(job_id=job_id).one()
+            if state == "revoked":
+                approval.revoked = True
+            else:
+                approval.issued = 1
+            db.commit()
+    pending = {**h.pending, **runtime, "cursor": {"last_sequence": "0", "phase": "idle"}}
+    reply = h.client.post("/jobs/managed/pending", json=pending, headers=h.headers)
+    assert reply.status_code == 200
+    assert reply.json()["jobs"] == [] and reply.json()["next_after"] is None
+    before = selected_claim_state(h)
+    reply = h.client.post(
+        f"/jobs/{job_id}/managed/claim",
+        json={**h.body, **runtime, "runtime_sequence": "1"},
+        headers=h.headers,
+    )
+    assert reply.status_code == (404 if state == "missing" else 409), reply.text
+    assert selected_claim_state(h) == before
 
 
 def test_presence_is_advisory_fresh_cursor_only_and_disable_preserves_reporting(

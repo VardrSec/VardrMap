@@ -35,6 +35,7 @@ from models import (
     ManagedClock,
     ManagedContract,
     ManagedEnrollment,
+    ManagedRuntime,
     ScanJob,
 )
 from nm1_authorization import project_current_authority
@@ -606,7 +607,20 @@ class Issuer:
             "managed_budget_controls_required",
         )
 
-    def claim(self, db, request, *, job_id, body, on_claim=None):
+    @staticmethod
+    def require_selected_runtime(db, enrollment_id, runtime_id):
+        # The enrollment lock serializes managed claims and selected admission.
+        selected = db.query(ManagedRuntime.id).filter(
+            ManagedRuntime.enrollment_id == enrollment_id,
+            ManagedRuntime.mode == "persistent",
+            ManagedRuntime.retired.is_(False),
+            ManagedRuntime.admission_snapshot["limits"]["selected_job_id"].as_string().is_not(None),
+        )
+        if runtime_id is not None:
+            selected = selected.filter(ManagedRuntime.id != runtime_id)
+        require(selected.first() is None, "selected_runtime_required")
+
+    def claim(self, db, request, *, job_id, body, on_claim=None, selected_runtime_id=None):
         """Unregistered one-shot prototype; all ownership/fees/issuance commit together.
 
         Existing ScanJob/JobExecution permit one physical attempt per job. N is an
@@ -622,6 +636,7 @@ class Issuer:
             job = control.lock_job(db, job_id, user)
             require(job.status == "pending", "pending_job_required")
             approval, result = self._claim_permission(db, request, job, body, now)
+            self.require_selected_runtime(db, approval.enrollment_id, selected_runtime_id)
             self._budgets(body, approval)
             # Trusted in-process preparation acquires runtime locks before the
             # clock lock; it returns the atomic issued-contract association.

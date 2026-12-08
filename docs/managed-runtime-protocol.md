@@ -24,6 +24,11 @@ finite v1/v2 records are not implicitly converted.
 
 - `limits.max_attempts` is a positive decimal string or null;
   `limits.idle_timeout_seconds` is an integer from 1 to 86400 or null.
+- A local owner can include `limits.selected_job_id` with a one-attempt limit.
+  Map binds the selection to the immutable admission hash. Discovery and claims
+  for that runtime are restricted to the selected signed managed job. Until
+  retirement, managed claims for the enrollment must use that runtime binding.
+  The Jobs run-request receipt remains audit history.
 - Sequence/cursor counters are canonical decimal strings, bounded by the signed
   64-bit maximum. A v3 attempt pairs its counter with `admission_sha256`;
   finite v2 integer sequences retain their existing shape.

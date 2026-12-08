@@ -19,7 +19,8 @@ def sequence(value, minimum=0):
 
 def limits(value):
     require(
-        type(value) is dict and set(value) == {"max_attempts", "idle_timeout_seconds"},
+        type(value) is dict
+        and set(value) - {"selected_job_id"} == {"max_attempts", "idle_timeout_seconds"},
         "invalid_runtime_limits",
     )
     maximum = value["max_attempts"]
@@ -28,7 +29,15 @@ def limits(value):
         sequence(maximum, 1)
     if idle is not None:
         integer(idle, 1, 86400)
-    return {"max_attempts": maximum, "idle_timeout_seconds": idle}
+    if "selected_job_id" in value:
+        job_id = value["selected_job_id"]
+        require(
+            maximum == "1"
+            and type(job_id) is str
+            and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", job_id) is not None,
+            "invalid_runtime_selection",
+        )
+    return dict(value)
 
 
 def cursor(last, active):

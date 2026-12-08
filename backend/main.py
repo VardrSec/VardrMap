@@ -253,8 +253,11 @@ def health_check():
 @app.get("/ready")
 def readiness_check():
     result = readiness.snapshot(readiness.probe_engine(engine.url))
+    headers = {"Cache-Control": "no-store"}
+    if result["status"] == "ready" and getattr(app.state, "managed_worker_enabled", False):
+        headers["X-Vardr-Selected-Job-Admission"] = "1"
     return JSONResponse(
         result,
         status_code=200 if result["status"] == "ready" else 503,
-        headers={"Cache-Control": "no-store"},
+        headers=headers,
     )

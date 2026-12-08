@@ -145,6 +145,8 @@ class RevokeInput(BaseModel):
 
 def _operate(service, operation, db, request, runtime_id, body, job_id, runtime_sequence=None):
     values = body.model_dump(mode="json")
+    if operation == "register" and body.limits is not None:
+        values["limits"] = body.limits.model_dump(mode="json", exclude_unset=True)
     if operation == "history":
         return service.history(db, request, runtime_id=runtime_id,
                                runtime_sequence=runtime_sequence, **values)
