@@ -1316,9 +1316,7 @@ contact. An unavailable job, installation or managed profile returns
 `404`. Successful responses contain `job_id`, `engagement_id`, `binding` and
 `approval_state` and are served with `Cache-Control: no-store`.
 
-On supported Full installations, the Jobs list can include
-`local_context_installations` for an eligible job. The local helper uses the
-selected binding to retrieve the current status. Launch still requires the
+The local installation helper can read this status. Launch still requires the
 operator's explicit local authorization and successful worker checks.
 
 ### `GET /jobs/pending`

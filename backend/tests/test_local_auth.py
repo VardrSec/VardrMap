@@ -281,12 +281,11 @@ def test_local_job_context_is_fresh_and_bound_to_one_owned_pending_job(local_set
             return {row["id"]: row for row in rows}
 
         assert client.get(path).status_code == 404
-        assert "local_context_installations" not in jobs()[job_id]
         monkeypatch.setattr(app.state, "managed_worker_enabled", True, raising=False)
-        assert jobs()[job_id]["local_context_installations"] == [binding]
-        assert "local_review_installations" not in jobs()[job_id]
-        assert "local_context_installations" not in jobs()[sibling_id]
-        assert jobs()[sibling_id]["local_review_installations"] == [binding]
+        rows = jobs()
+        assert "local_context_installations" not in rows[job_id]
+        assert "local_review_installations" not in rows[job_id]
+        assert rows[sibling_id]["local_review_installations"] == [binding]
         response = client.get(path)
         assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
         assert response.json() == {**params, "job_id": job_id, "approval_state": "registered"}
@@ -318,7 +317,6 @@ def test_local_job_context_is_fresh_and_bound_to_one_owned_pending_job(local_set
         db.commit()
         response = client.get(path)
         assert response.status_code == 404 and response.headers["cache-control"] == "no-store"
-        assert jobs()[job_id]["local_context_installations"] == []
 
 
 def test_contact_registration_resume_contact_and_offline_revocation(local_setup):

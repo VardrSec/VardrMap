@@ -288,33 +288,6 @@ describe("JobsSection", () => {
     }
   });
 
-  it("offers read-only local status for the selected signed job and valid installation", async () => {
-    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
-    const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
-    const id = "e27e983a-4bb4-45b5-9df2-e4a22d115a33";
-    const eng = "7ebecb1d-3b94-4c56-8076-106f010481d0";
-    const binding = "a".repeat(64);
-    try {
-      const job = { ...NEW_JOB, id, program_id: eng, tool_type: "vardrgate_api_test",
-        authorization_contract_required: true, local_context_installations: [binding, "invalid"],
-        managed_approval: { state: "registered", observed_at: "2026-12-07T10:00:00+00:00" } };
-      const { authFetch } = renderWithApp(<JobsSection engagementId={eng} />, { routes: {
-        ...BASE_ROUTES, [`GET /engagements/${eng}/jobs`]: { body: { jobs: [job] } },
-      } });
-      await userEvent.click(await screen.findByRole("row", { name: /gate|api assessment/i }));
-      const links = screen.getAllByRole("link", { name: /Check local job status/ });
-      expect(links).toHaveLength(1);
-      expect(links[0]).toHaveAttribute("href", `vardrsec-contact-${binding}:context/${eng}/${id}`);
-      expect(screen.getByRole("button", { name: "Copy job ID" })).toBeVisible();
-      expect(screen.getByText(/Launch still requires current local authorization/)).toBeVisible();
-      expect(screen.queryByRole("link", { name: /open unsigned review/i })).toBeNull();
-      expect(authFetch.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
-    } finally {
-      env.restore();
-      localStorage.removeItem("vardrmap:jobs:prefs");
-    }
-  });
-
   it.each([
     ["registered", "Map has a signed approval registered for this job."],
     ["expired", "The signed approval window for this job has expired."],

@@ -798,16 +798,13 @@ def list_jobs(
         if linked:
             _observe_registered_approvals(db, owner, program_id, linked)
         eligible = [item for job, item in pending if job.managed_approval_id is None]
-        if eligible or linked:
+        if eligible:
             enabled = getattr(request.app.state, "managed_worker_enabled", False)
             bindings = _active_contact_bindings(db, owner) if enabled else []
             for item in eligible:
                 item["local_review_installations"] = bindings
                 if not enabled:
                     item["managed_review_disabled"] = True
-            if enabled:
-                for _, item in linked:
-                    item["local_context_installations"] = bindings
     return {"jobs": serialized, "total": total, "limit": limit, "offset": offset}
 
 

@@ -241,7 +241,6 @@ export type ScanJob = {
   managed_approval?: ManagedApprovalObservation;
   run_requested_at?: string | null;
   local_review_installations?: string[];
-  local_context_installations?: string[];
   managed_review_disabled?: boolean;
   authorization_contract_required?: boolean;
   id: string; program_id: string; tool_type: string; target_source: string;
@@ -280,7 +279,6 @@ export type ToolDef = {
 
 export type ScanJobUI = {
   localReview?: { engagementId: string; installations: string[]; disabled: boolean };
-  localContext?: { engagementId: string; installations: string[] };
   requiresManagedAuthorization?: boolean;
   managedApproval?: ManagedApprovalObservation;
   runRequestedAt?: string | null;
