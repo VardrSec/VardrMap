@@ -821,12 +821,12 @@ def local_job_context(
     binding: str,
     request: Request,
     response: Response,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_full_scope),
     db: Session = Depends(get_db),
 ):
     control.no_store(response)
     unavailable = HTTPException(404, "Job unavailable", headers={"Cache-Control": "no-store"})
-    if (current_user.get("auth_method") != "local" or current_user.get("scope") != "full"
+    if (current_user.get("auth_method") != "local"
             or not getattr(request.app.state, "managed_worker_enabled", False)
             or not _LOCAL_CONTEXT_UUID.fullmatch(job_id) or not _LOCAL_CONTEXT_UUID.fullmatch(engagement_id)
             or not re.fullmatch(r"[0-9a-f]{64}", binding)):
