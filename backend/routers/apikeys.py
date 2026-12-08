@@ -249,9 +249,12 @@ def _contact_verifier(authorization: str = Header(default="")):
     return hashlib.sha256(authorization[7:].encode("ascii")).hexdigest()
 
 
-def _contact(verifier=Depends(_contact_verifier), db: Session = Depends(get_db)):
-    key = db.query(ApiKey).filter_by(key_hash=verifier, scope="contact", revoked_at=None).first()
-    if key is None or not key.installation_binding:
+def _contact(verifier=Depends(_contact_verifier), db: Session = Depends(get_db),
+             identity: str | None = Header(default=None, alias="X-Contact-Identity")):
+    key = db.query(ApiKey).filter_by(key_hash=verifier, scope="contact").first()
+    if key and key.revoked_at and identity == f"{key.id}:{key.installation_binding}":
+        raise HTTPException(410, "Installation contact revoked")
+    if key is None or key.revoked_at or not key.installation_binding:
         raise HTTPException(401, "Installation credential unavailable")
     return key
 
@@ -263,7 +266,8 @@ def contact_identity(key=Depends(_contact)):
 
 @contact_router.post("/installation/contact")
 def record_contact(verifier=Depends(_contact_verifier), db: Session = Depends(get_db),
-                   operation: UUID | None = Header(default=None, alias="X-Contact-Operation")):
+                   operation: UUID | None = Header(default=None, alias="X-Contact-Operation"),
+                   identity_hint: str | None = Header(default=None, alias="X-Contact-Identity")):
     now = datetime.now(timezone.utc)
     if operation is not None:
         # Prove that the host can use the staged bearer over the contact transport.
@@ -279,7 +283,7 @@ def record_contact(verifier=Depends(_contact_verifier), db: Session = Depends(ge
             raise HTTPException(401, "Pending installation credential unavailable")
         db.commit()
         return identity
-    key = _contact(verifier, db)
+    key = _contact(verifier, db, identity_hint)
     if db.query(ApiKey).filter_by(id=key.id, revoked_at=None).update({"last_used_at": now}) != 1:
         raise HTTPException(401, "Installation credential unavailable")
     identity = _identity(key)

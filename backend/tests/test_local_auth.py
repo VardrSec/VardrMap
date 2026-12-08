@@ -269,6 +269,10 @@ def test_contact_registration_resume_contact_and_offline_revocation(local_setup)
     assert client.get("/installation/contact", headers=bearer).is_success
     assert client.delete("/auth/apikeys/" + payload["key_id"], headers=headers).status_code == 200
     assert client.post("/installation/contact", headers=bearer).status_code == 401
+    identity_hint = {"X-Contact-Identity": f"{payload['key_id']}:{payload['binding']}"}
+    for method in (client.get, client.post):
+        assert method("/installation/contact", headers={**bearer, **identity_hint}).status_code == 410
+        assert method("/installation/contact", headers={**bearer, "X-Contact-Identity": "different"}).status_code == 401
     assert client.post(path, json=payload, headers=headers).status_code == 409
     new_token = "vmct_" + secrets.token_urlsafe(32)
     replacement = {**payload, "predecessor": payload["key_id"], "key_id": str(uuid.uuid4()),
