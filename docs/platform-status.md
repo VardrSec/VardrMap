@@ -1,8 +1,9 @@
 # Platform and Runner observations
 
 Settings displays API/database readiness, account-owned Runner heartbeat reports
-and, in VardrSec Full, installation contact. It refreshes read-only observations every 30 seconds, with an eight-second
-request deadline and a manual **Refresh status** button. This starts no scans,
+and, in VardrSec Full, installation contact. The backend and Runner heartbeat
+cards refresh every 30 seconds, with an eight-second request deadline and a
+manual **Refresh status** button. This starts no scans,
 worker, installation, repair or update operation. Manual Runner commands remain
 explicitly invoked; managed workers require separate configuration and startup.
 The deadline covers authentication and response-body waits as well as transport;
@@ -25,7 +26,8 @@ tool mode. Tool details describe the displayed historical report, including when
 that report is stale; they are not independent verification of the host.
 
 In Full, **Settings → Connect Runner** shows the last confirmed contact for each
-installation enrolled by the account. Full setup enrolls a contact-only credential
+installation enrolled by the account. Use **Refresh installation status** to
+refresh these records. Full setup enrolls a contact-only credential
 automatically. Resume interrupted enrollment on the installation host with
 `vardrsec finish-setup`. A contact record confirms that the host reached Map at the
 reported time. Runner heartbeats are separate reports, and execution requires
