@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import re
 import secrets
 from uuid import NAMESPACE_URL, uuid5
@@ -671,6 +672,13 @@ def _active_contact_bindings(db, owner):
     return [binding for (binding,) in contacts if re.fullmatch(r"[0-9a-f]{64}", binding)]
 
 
+def _local_job_status_enabled(request: Request) -> bool:
+    return (
+        getattr(request.app.state, "managed_worker_enabled", False)
+        or os.environ.get("VARDRMAP_LOCAL_JOB_STATUS") == "1"
+    )
+
+
 def _desktop_context_installations(db, owner):
     observed = datetime.now(timezone.utc)
     rows = db.query(ApiKey.installation_binding, ApiKey.contact_desktop_link_expires).filter(
@@ -812,7 +820,7 @@ def list_jobs(
         linked = [(job, item) for job, item in pending if job.managed_approval_id]
         if linked:
             _observe_registered_approvals(db, owner, program_id, linked)
-            if enabled:
+            if _local_job_status_enabled(request):
                 installations = _desktop_context_installations(db, owner)
                 if installations:
                     for _, item in linked:
@@ -844,7 +852,7 @@ def local_job_context(
     control.no_store(response)
     unavailable = HTTPException(404, "Job unavailable", headers={"Cache-Control": "no-store"})
     if (current_user.get("auth_method") != "local"
-            or not getattr(request.app.state, "managed_worker_enabled", False)
+            or not _local_job_status_enabled(request)
             or not _LOCAL_CONTEXT_UUID.fullmatch(job_id) or not _LOCAL_CONTEXT_UUID.fullmatch(engagement_id)
             or not re.fullmatch(r"[0-9a-f]{64}", binding)):
         raise unavailable

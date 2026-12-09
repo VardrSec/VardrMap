@@ -245,7 +245,11 @@ def test_unsigned_review_bindings_require_an_eligible_job_and_local_owner(local_
         db.rollback()
 
 
-def test_local_job_context_is_fresh_and_bound_to_one_owned_pending_job(local_setup, monkeypatch):
+@pytest.mark.parametrize("status_only", [False, True], ids=["managed", "status-only"])
+def test_local_job_context_is_fresh_and_bound_to_one_owned_pending_job(local_setup, monkeypatch, status_only):
+    monkeypatch.delenv("VARDRMAP_LOCAL_JOB_STATUS", raising=False)
+    assert not getattr(app.state, "managed_worker_enabled", False)
+    mounted_routes = tuple(app.routes)
     client, sessions = local_setup
     owner = initialize(sessions)
     assert login(client).status_code == 200
@@ -294,11 +298,18 @@ def test_local_job_context_is_fresh_and_bound_to_one_owned_pending_job(local_set
         assert client.post(ordinary, headers=contact_report).json() == identity_body
         assert "local_context_installations" not in jobs()[job_id]  # Map option is disabled
         assert client.post(ordinary, headers=bearer).json() == identity_body
-        monkeypatch.setattr(app.state, "managed_worker_enabled", True, raising=False)
+        if status_only:
+            monkeypatch.setenv("VARDRMAP_LOCAL_JOB_STATUS", "yes")
+            assert client.get(path).status_code == 404
+            assert not any(path.startswith("/managed/") for path in app.openapi()["paths"])
+            monkeypatch.setenv("VARDRMAP_LOCAL_JOB_STATUS", "1")
+        else:
+            monkeypatch.setattr(app.state, "managed_worker_enabled", True, raising=False)
         rows = jobs()
         assert "local_context_installations" not in rows[job_id]
         assert "local_review_installations" not in rows[job_id]
-        assert rows[sibling_id]["local_review_installations"] == [binding]
+        assert rows[sibling_id]["local_review_installations"] == ([] if status_only else [binding])
+        assert rows[sibling_id].get("managed_review_disabled", False) == status_only
         assert client.get(ordinary, headers=contact_report).json() == identity_body
         assert client.post(ordinary, headers={**bearer, **marker}).json() == identity_body
         assert "local_context_installations" not in jobs()[job_id]
@@ -353,6 +364,9 @@ def test_local_job_context_is_fresh_and_bound_to_one_owned_pending_job(local_set
         assert db.get(ScanJob, job_id).status == "pending"
         assert db.get(ManagedApproval, approval.id).issued == 0
         assert db.query(ManagedContract).count() == db.query(JobExecution).count() == 0
+        if status_only:
+            assert not getattr(app.state, "managed_worker_enabled", False)
+            assert tuple(app.routes) == mounted_routes
 
         contact.revoked_at = datetime.now(timezone.utc)
         db.commit()
