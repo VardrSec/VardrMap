@@ -1310,7 +1310,13 @@ successful claim still deliver the full config to the Runner executing that job.
 ### `GET /engagements/{engagement_id}/jobs/{job_id}/local-context/{binding}`
 
 Observe the current Map approval state for one pending managed Gate job with a
-registered approval. The endpoint requires a local owner session, canonical
+registered approval. Local Jobs status is off by default when managed execution
+is disabled. Set `VARDRMAP_LOCAL_JOB_STATUS=1` in the Map API service environment
+to enable only the Jobs status link and lookup. This setting grants no execution
+or approval authority. Installations with managed mode enabled retain status
+access without additional configuration.
+
+The endpoint requires a local owner session, canonical
 engagement and job IDs, and the binding digest of that owner's active installation
 contact. An unavailable job, installation or managed profile returns
 `404`. Successful responses contain `job_id`, `engagement_id`, `binding` and
