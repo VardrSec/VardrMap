@@ -710,6 +710,7 @@ class ApiKey(Base):
     contact_stage = Column(String(12))
     contact_expires = Column(DateTime)
     contact_verifier = Column(String(64))
+    contact_desktop_link_expires = Column(DateTime)
     revoked_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     last_used_at = Column(DateTime, nullable=True)

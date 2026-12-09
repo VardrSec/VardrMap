@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AuthorizationTestCase, JobPreview, PipelineStage, PolicyWarning, RunnerStatus, ScanJob, ScanJobUI, ScanProfile } from "../types";
 import { parseRunnerStatus, runnerFreshness, runnerRecentlySeen } from "../lib/platformStatus";
+import { localContextInstallations, readClientClock } from "../lib/localContext";
 import GateAssessmentPanel from "./jobs/GateAssessmentPanel";
 import { useAppContext } from "../context/AppContext";
 import { TOOLS } from "./jobs/mockData";
@@ -44,6 +45,14 @@ function ToastBanner({ msg, accent }: { msg: Toast | null; accent: string }) {
       {msg.text}
     </div>
   );
+}
+
+function isRequestTimestamp(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+function clearLocalContexts(jobs: ScanJobUI[]): ScanJobUI[] {
+  return jobs.map(job => job.localContext ? { ...job, localContext: undefined } : job);
 }
 
 function mapToUI(job: ScanJob): ScanJobUI {
@@ -106,9 +115,10 @@ export default function JobsSection({
   const [toast,         setToast]         = useState<Toast | null>(null);
   const [liveRecon,     setLiveRecon]     = useState<number | null>(null);
 
-  const [statusNow, setStatusNow] = useState(Date.now);
+  const [statusClock, setStatusClock] = useState(readClientClock);
+  const statusNow = statusClock.wall;
   useEffect(() => {
-    const clock = setInterval(() => setStatusNow(Date.now()), 1000);
+    const clock = setInterval(() => setStatusClock(readClientClock()), 1000);
     return () => clearInterval(clock);
   }, []);
   const runnerOnline = runnerRecentlySeen(runnerStatus, statusNow);
@@ -130,46 +140,74 @@ export default function JobsSection({
 
   const [runRequestsInFlight, setRunRequestsInFlight] = useState<ReadonlySet<string>>(() => new Set());
   const jobsRef = useRef<ScanJobUI[]>([]);
+  const jobsLoad = useRef<{
+    engagementId: string;
+    authFetch: typeof authFetch;
+    request: number;
+    applied: number;
+    ancillaryApplied: number;
+    receipts: ReadonlyMap<string, string>;
+  } | null>(null);
   useEffect(() => { jobsRef.current = jobs; }, [jobs]);
 
-  const loadJobs = useCallback(async () => {
-    let mapped: ScanJobUI[] | undefined;
-    try {
-      const [jobsRes, statusRes, reconRes] = await Promise.all([
-        authFetch(`/engagements/${engagementId}/jobs`),
-        authFetch(`/runner/status`),
-        authFetch(`/engagements/${engagementId}/recon?limit=1`),
-      ]);
-      if (jobsRes.ok) {
-        const data = await jobsRes.json();
-        const incoming: ScanJobUI[] = Array.isArray(data?.jobs)
-          ? data.jobs.map((job: ScanJob) => mapToUI(job))
-          : [];
-        mapped = incoming;
-        setJobs(previous => {
-          const confirmed = new Map(previous.map(job => [job.id, job.runRequestedAt]));
-          return incoming.map(job => {
-            const requestedAt = confirmed.get(job.id);
-            // A poll may have read the job before the immutable audit receipt was recorded.
-            return job.runRequestedAt === null && requestedAt ? { ...job, runRequestedAt: requestedAt } : job;
-          });
-        });
-      }
-      if (statusRes.ok) {
-        setRunnerStatus(parseRunnerStatus(await statusRes.json()));
-      } else {
-        setRunnerStatus(null);
-      }
-      if (reconRes.ok) {
-        const rd = await reconRes.json();
-        setLiveRecon(rd.total ?? 0);
-      }
+  const loadJobs = useCallback(async (receiptJobId?: string) => {
+    const scope = jobsLoad.current;
+    if (!scope || scope.engagementId !== engagementId || scope.authFetch !== authFetch) return;
+    const request = ++scope.request;
+    const started = readClientClock();
+    const jobsResponse = authFetch(`/engagements/${engagementId}/jobs`);
+    void Promise.allSettled([
+      authFetch("/runner/status").then(async res => res.ok ? parseRunnerStatus(await res.json()) : null),
+      authFetch(`/engagements/${engagementId}/recon?limit=1`).then(async res => res.ok ? (await res.json()).total ?? 0 : null),
+    ]).then(([status, recon]) => {
+      if (jobsLoad.current !== scope || request <= scope.ancillaryApplied) return;
+      // Jobs and its ancillary data have independent completion order.
+      scope.ancillaryApplied = request;
+      setRunnerStatus(status.status === "fulfilled" ? status.value : null);
+      if (recon.status === "fulfilled" && recon.value !== null) setLiveRecon(recon.value);
       setLastPoll(new Date().toISOString());
       setPulseKey((k) => k + 1);
-    } catch { setRunnerStatus(null); /* auth errors surfaced by authFetch */ } finally {
-      setLoading(false);
+    });
+    let incoming: ScanJobUI[] | undefined;
+    const receipts = new Map<string, string>();
+    try {
+      const jobsRes = await jobsResponse;
+      const data = jobsRes.ok ? await jobsRes.json() : null;
+      if (Array.isArray(data?.jobs)) {
+        incoming = data.jobs.map((job: ScanJob) => {
+          const ui = mapToUI(job);
+          if (job.program_id !== engagementId) return ui;
+          if (isRequestTimestamp(job.run_requested_at)) receipts.set(job.id, job.run_requested_at);
+          const installations = localContextInstallations(job.local_context_installations, started);
+          return installations.length ? { ...ui, localContext: { engagementId, installations } } : ui;
+        });
+      }
+    } catch { /* auth errors surfaced by authFetch */ }
+
+    if (jobsLoad.current !== scope) return;
+    // Reconciliation can use an exact immutable receipt even after a newer
+    // display result has made the rest of this snapshot stale.
+    const requestedAt = receiptJobId && (receipts.get(receiptJobId) ?? scope.receipts.get(receiptJobId));
+    if (request < scope.applied) return requestedAt;
+    // A newer in-flight request cannot starve this completion. A newer result
+    // that already applied, including failure, cannot be replaced by it.
+    scope.applied = request;
+    if (incoming) {
+      scope.receipts = receipts;
+      setJobs(previous => {
+        const confirmed = new Map(previous.map(job => [job.id, job.runRequestedAt]));
+        return incoming.map(job => {
+          const requestedAt = confirmed.get(job.id);
+          // A poll may have read the job before the immutable audit receipt was recorded.
+          return job.runRequestedAt === null && requestedAt ? { ...job, runRequestedAt: requestedAt } : job;
+        });
+      });
+    } else {
+      setJobs(clearLocalContexts);
     }
-    return mapped;
+    setLoading(false);
+
+    return requestedAt;
   }, [authFetch, engagementId]);
 
   const loadProfiles = useCallback(async () => {
@@ -194,10 +232,25 @@ export default function JobsSection({
 
   // Initial load
   useEffect(() => {
+    jobsLoad.current = { engagementId, authFetch, request: 0, applied: 0, ancillaryApplied: 0, receipts: new Map() };
     void loadJobs();
     void loadProfiles();
     void loadTestCases();
-  }, [loadJobs, loadProfiles, loadTestCases]);
+    return () => { jobsLoad.current = null; };
+  }, [authFetch, engagementId, loadJobs, loadProfiles, loadTestCases]);
+
+  useEffect(() => {
+    function handleOffline() {
+      const scope = jobsLoad.current;
+      if (scope) {
+        scope.applied = ++scope.request;
+        scope.ancillaryApplied = scope.applied;
+      }
+      setJobs(clearLocalContexts);
+    }
+    window.addEventListener("offline", handleOffline);
+    return () => window.removeEventListener("offline", handleOffline);
+  }, []);
 
   // SSE connection for real-time job updates
   useEffect(() => {
@@ -359,7 +412,13 @@ export default function JobsSection({
   }
 
   async function requestRun(id: string) {
-    if (runRequestsInFlight.has(id)) return;
+    const scope = jobsLoad.current;
+    if (!scope || runRequestsInFlight.has(id)) return;
+    function retainReceipt(requestedAt: string) {
+      if (jobsLoad.current !== scope) return;
+      setJobs(previous => previous.map(job =>
+        job.id === id && job.runRequestedAt === null ? { ...job, runRequestedAt: requestedAt } : job));
+    }
     setRunRequestsInFlight(previous => new Set(previous).add(id));
     try {
       let conflict = false;
@@ -369,16 +428,20 @@ export default function JobsSection({
         if (response.ok) {
           const receipt = await response.json();
           const requestedAt = receipt?.requested_at;
-          if (receipt?.job_id === id && typeof requestedAt === "string" && Number.isFinite(Date.parse(requestedAt))) {
-            setJobs(previous => previous.map(job => job.id === id ? { ...job, runRequestedAt: requestedAt } : job));
+          if (receipt?.job_id === id && isRequestTimestamp(requestedAt)) {
+            retainReceipt(requestedAt);
             return;
           }
         }
       } catch {
         // A lost reply can follow a successful audit write.
       }
-      const refreshed = await loadJobs();
-      if (!refreshed?.some(job => job.id === id && job.runRequestedAt)) {
+      if (jobsLoad.current !== scope) return;
+      const requestedAt = await loadJobs(id);
+      if (jobsLoad.current !== scope) return;
+      if (requestedAt) {
+        retainReceipt(requestedAt);
+      } else {
         flash(conflict ? "This job can no longer receive a run request." : "Run request unconfirmed. Refresh Jobs to check.");
       }
     } finally {
@@ -560,6 +623,8 @@ export default function JobsSection({
           {!loading && (prefs.showTerminal ? (
             <Terminal
               job={activeJob}
+              engagementId={engagementId}
+              statusClock={statusClock}
               accent={ACCENT}
               onClose={() => pref("showTerminal", false)}
               onRetry={retry}

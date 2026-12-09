@@ -250,7 +250,8 @@ def test_local_job_context_is_fresh_and_bound_to_one_owned_pending_job(local_set
     owner = initialize(sessions)
     assert login(client).status_code == 200
     engagement, job_id, sibling_id = (str(uuid.uuid4()) for _ in range(3))
-    binding = "a" * 64
+    binding, other_binding = "a" * 64, "b" * 64
+    token, other_token = ("vmct_" + secrets.token_urlsafe(32) for _ in range(2))
     params = {"engagement_id": engagement, "binding": binding}
     route = "/engagements/{engagement_id}/jobs/{job_id}/local-context/{binding}"
     path = route.format(job_id=job_id, **params)
@@ -264,8 +265,11 @@ def test_local_job_context_is_fresh_and_bound_to_one_owned_pending_job(local_set
                       config={"test_case_id": "private-case"}, managed_approval_id="context-approval")
         sibling = ScanJob(id=sibling_id, program_id=engagement, owner_github_id=owner, status="pending",
                           tool_type="vardrgate_api_test", target_source="scope", authorization_contract_required=True)
-        contact = ApiKey(github_id=owner, scope="contact", key_hash="c" * 64, installation_binding=binding)
-        db.add_all([job, sibling, contact])
+        contact = ApiKey(github_id=owner, scope="contact", installation_binding=binding,
+                         key_hash=hashlib.sha256(token.encode()).hexdigest())
+        other_contact = ApiKey(github_id="other-owner", scope="contact", installation_binding=other_binding,
+                               key_hash=hashlib.sha256(other_token.encode()).hexdigest())
+        db.add_all([job, sibling, contact, other_contact])
         db.commit()
         approval = ManagedApproval(id="context-approval", approval_id="fixture", issuer="fixture", owner=owner,
                                    job_id=job_id, engagement_id=engagement, enrollment_id="private",
@@ -280,12 +284,49 @@ def test_local_job_context_is_fresh_and_bound_to_one_owned_pending_job(local_set
             rows = client.get(f"/engagements/{engagement}/jobs").json()["jobs"]
             return {row["id"]: row for row in rows}
 
+        bearer = {"Authorization": "Bearer " + token}
+        marker = {"X-Contact-Desktop-Link": "job-context-v1"}
+        contact_report = {**bearer, **marker, "X-Contact-Identity": f"{contact.id}:{binding}"}
+        identity_body = {"id": contact.id, "owner": owner, "scope": "contact", "binding": binding}
+        ordinary = "/installation/contact"
+
         assert client.get(path).status_code == 404
+        assert client.post(ordinary, headers=contact_report).json() == identity_body
+        assert "local_context_installations" not in jobs()[job_id]  # Map option is disabled
+        assert client.post(ordinary, headers=bearer).json() == identity_body
         monkeypatch.setattr(app.state, "managed_worker_enabled", True, raising=False)
         rows = jobs()
         assert "local_context_installations" not in rows[job_id]
         assert "local_review_installations" not in rows[job_id]
         assert rows[sibling_id]["local_review_installations"] == [binding]
+        assert client.get(ordinary, headers=contact_report).json() == identity_body
+        assert client.post(ordinary, headers={**bearer, **marker}).json() == identity_body
+        assert "local_context_installations" not in jobs()[job_id]
+        assert client.post(ordinary, headers={**bearer, **marker,
+            "X-Contact-Identity": f"{contact.id}:{other_binding}"}).json() == identity_body
+        assert "local_context_installations" not in jobs()[job_id]
+
+        assert client.post(ordinary, headers={**marker, "Authorization": "Bearer " + other_token,
+            "X-Contact-Identity": f"{other_contact.id}:{other_binding}"}).is_success
+        assert "local_context_installations" not in jobs()[job_id]  # another owner's lease
+        for unsupported in (bearer, {**contact_report, "X-Contact-Desktop-Link": "job-context-v2"}):
+            assert client.post(ordinary, headers=contact_report).json() == identity_body
+            signed, unsigned = (jobs()[which] for which in (job_id, sibling_id))
+            lease, = signed["local_context_installations"]
+            assert set(lease) == {"binding", "observed_at", "expires_at"} and lease["binding"] == binding
+            observed = datetime.fromisoformat(lease["observed_at"])
+            expires = datetime.fromisoformat(lease["expires_at"])
+            assert observed.utcoffset() == expires.utcoffset() == timedelta(0)
+            assert timedelta(0) < expires - observed <= timedelta(minutes=5)
+            assert "local_context_installations" not in unsigned
+            assert client.post(ordinary, headers=unsupported).json() == identity_body
+            assert "local_context_installations" not in jobs()[job_id]
+
+        assert client.post(ordinary, headers=contact_report).json() == identity_body
+        db.refresh(contact)
+        contact.contact_desktop_link_expires = local_auth.now() - timedelta(seconds=1)
+        db.commit()
+        assert "local_context_installations" not in jobs()[job_id]
         response = client.get(path)
         assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
         assert response.json() == {**params, "job_id": job_id, "approval_state": "registered"}
@@ -341,7 +382,14 @@ def test_contact_registration_resume_contact_and_offline_revocation(local_setup)
     api_key = client.post("/auth/apikeys", json={"label": "owner key"}, headers=headers).json()["token"]
     assert client.delete("/auth/apikeys/" + payload["key_id"], headers={"Authorization": "Bearer " + api_key}).status_code == 403
     assert client.get("/installation/contact", headers=bearer).is_success
+    marker = {"X-Contact-Desktop-Link": "job-context-v1"}
+    assert client.post("/installation/contact", headers={**bearer, **marker,
+        "X-Contact-Identity": f"{payload['key_id']}:{payload['binding']}"}).is_success
+    with sessions() as db:
+        assert db.get(ApiKey, payload["key_id"]).contact_desktop_link_expires is not None
     assert client.delete("/auth/apikeys/" + payload["key_id"], headers=headers).status_code == 200
+    with sessions() as db:
+        assert db.get(ApiKey, payload["key_id"]).contact_desktop_link_expires is None
     assert client.post("/installation/contact", headers=bearer).status_code == 401
     identity_hint = {"X-Contact-Identity": f"{payload['key_id']}:{payload['binding']}"}
     for method in (client.get, client.post):
@@ -365,6 +413,8 @@ def test_contact_registration_resume_contact_and_offline_revocation(local_setup)
     assert client.post(path, json=replacement, headers=headers).status_code == 200
     assert client.get("/installation/contact", headers=bearer).status_code == 401
     assert client.get("/installation/contact", headers={"Authorization": "Bearer " + new_token}).json()["id"] == replacement["key_id"]
+    with sessions() as db:
+        assert db.get(ApiKey, replacement["key_id"]).contact_desktop_link_expires is None
 
 
 def test_contact_rotation_activation_revocation_and_explicit_reconnect(local_setup):
@@ -395,10 +445,24 @@ def test_contact_rotation_activation_revocation_and_explicit_reconnect(local_set
 
     def report_candidate(operation, token):
         return client.post("/installation/contact", headers={"X-Contact-Operation": operation,
-                           "Authorization": "Bearer " + token})
+                           "Authorization": "Bearer " + token, "X-Contact-Desktop-Link": "job-context-v1",
+                           "X-Contact-Identity": f"{operation}:{binding}"})
+
+    def report_desktop(key_id, token):
+        return client.post("/installation/contact", headers={"Authorization": "Bearer " + token,
+                           "X-Contact-Desktop-Link": "job-context-v1", "X-Contact-Identity": f"{key_id}:{binding}"})
+
+    def desktop_expiry(key_id):
+        with sessions() as db:
+            return db.get(ApiKey, key_id).contact_desktop_link_expires
 
     path = f"/auth/apikeys/contact/{binding}/{current}"
+    assert report_desktop(current, old).is_success
+    assert desktop_expiry(current) is not None
     op = begin(current, "rotate")
+    assert desktop_expiry(current) is None
+    assert report_desktop(current, old).is_success
+    assert desktop_expiry(current) is None
     assert begin(current, "rotate") == op
     assert step(op, "stage", old).status_code == 403  # browser session precedes request
     login(client)
@@ -422,6 +486,7 @@ def test_contact_rotation_activation_revocation_and_explicit_reconnect(local_set
     assert report_candidate(op, new).json() == {
         "id": op, "binding": binding, "scope": "contact", "owner": identity(old).json()["owner"]}
     assert identity(old).is_success and identity(new).status_code == 401
+    assert desktop_expiry(current) is None
     assert report_candidate(expired, new).status_code == 401
     assert client.delete(path, headers=csrf_headers(client)).is_success
     assert step(op, "activate", new).status_code == 404
@@ -441,8 +506,13 @@ def test_contact_rotation_activation_revocation_and_explicit_reconnect(local_set
         assert step(op, "activate", new).json()["key_id"] == op
     assert client.delete(path, headers=csrf_headers(client)).status_code == 404
     assert identity(old).status_code == 401 and identity(new).json()["id"] == op
+    assert report_desktop(op, new).is_success
+    assert desktop_expiry(op) is None
+    assert report_desktop(current, old).status_code == 401
     assert step(op, "finish", new).json() == {"id": op, "finished": True}
     assert client.get("/auth/apikeys").json()["keys"][0]["operation"] is None
+    assert report_desktop(op, new).is_success
+    assert desktop_expiry(op) is not None
 
     previous, new = new, "vmct_" + secrets.token_urlsafe(32)
     verifier = hashlib.sha256(new.encode()).hexdigest()
@@ -453,6 +523,11 @@ def test_contact_rotation_activation_revocation_and_explicit_reconnect(local_set
     assert identity(previous).is_success
     assert step(op, "activate", new).is_success
     assert identity(previous).status_code == 401 and identity(new).json()["id"] == op
+    assert step(op, "finish", new).is_success
+    assert report_desktop(op, new).is_success
+    assert desktop_expiry(op) is not None
+    assert client.delete(f"/auth/apikeys/contact/{binding}/{op}", headers=csrf_headers(client)).is_success
+    assert desktop_expiry(op) is None
 
 
 def test_bootstrap_is_once_and_uses_existing_owner_membership(local_setup):
