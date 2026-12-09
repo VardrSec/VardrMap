@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import case, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -22,6 +23,7 @@ contact_router = APIRouter()
 
 _PREFIX = "vmap_"
 _MAX_KEYS_PER_USER = 10
+_DESKTOP_LINK_LIFETIME = timedelta(minutes=5)
 
 
 class ContactRegistration(BaseModel):
@@ -52,7 +54,7 @@ def _local_owner(current_user):
 
 def _clear_operation():
     return dict(contact_operation=None, contact_stage=None, contact_action=None,
-                contact_expires=None, contact_verifier=None)
+                contact_expires=None, contact_verifier=None, contact_desktop_link_expires=None)
 
 
 @router.post("/auth/apikeys/contact/{key_id}/operations/{action}")
@@ -72,7 +74,8 @@ def request_contact_operation(key_id: UUID, action: Literal["rotate", "reconnect
         return _operation(key)
     changed = rows.filter_by(contact_operation=key.contact_operation, revoked_at=key.revoked_at).update(
         dict(contact_operation=str(uuid4()), contact_action=action, contact_stage="requested",
-             contact_expires=now + timedelta(minutes=15), contact_verifier=None), synchronize_session=False)
+             contact_expires=now + timedelta(minutes=15), contact_verifier=None,
+             contact_desktop_link_expires=None), synchronize_session=False)
     if changed != 1:
         raise HTTPException(409, "Installation changed; refresh status")
     db.commit()
@@ -163,7 +166,8 @@ def advance_contact_operation(operation: UUID, step: Literal["stage", "activate"
         values = dict(contact_stage="staged", contact_verifier=payload.verifier)
     elif step == "activate" and stage == "verified" and payload.verifier == key.contact_verifier:
         values = dict(id=op_id, key_hash=payload.verifier, contact_verifier=None, revoked_at=None,
-                      created_at=datetime.now(timezone.utc), last_used_at=None, contact_stage="activated")
+                      created_at=datetime.now(timezone.utc), last_used_at=None, contact_stage="activated",
+                      contact_desktop_link_expires=None)
     elif step == "activate" and stage == "activated" and payload.verifier == key.key_hash:
         return _operation(key)
     elif step == "finish" and stage == "activated" and payload.verifier == key.key_hash:
@@ -267,7 +271,8 @@ def contact_identity(key=Depends(_contact)):
 @contact_router.post("/installation/contact")
 def record_contact(verifier=Depends(_contact_verifier), db: Session = Depends(get_db),
                    operation: UUID | None = Header(default=None, alias="X-Contact-Operation"),
-                   identity_hint: str | None = Header(default=None, alias="X-Contact-Identity")):
+                   identity_hint: str | None = Header(default=None, alias="X-Contact-Identity"),
+                   desktop_link: list[str] | None = Header(default=None, alias="X-Contact-Desktop-Link")):
     now = datetime.now(timezone.utc)
     if operation is not None:
         # Prove that the host can use the staged bearer over the contact transport.
@@ -284,7 +289,22 @@ def record_contact(verifier=Depends(_contact_verifier), db: Session = Depends(ge
         db.commit()
         return identity
     key = _contact(verifier, db, identity_hint)
-    if db.query(ApiKey).filter_by(id=key.id, revoked_at=None).update({"last_used_at": now}) != 1:
+    rows = db.query(ApiKey).filter_by(id=key.id, key_hash=verifier, github_id=key.github_id,
+        scope="contact", installation_binding=key.installation_binding, revoked_at=None)
+    current_report = or_(ApiKey.last_used_at.is_(None), ApiKey.last_used_at <= now)
+    expires = None
+    if desktop_link == ["job-context-v1"] and identity_hint == f"{key.id}:{key.installation_binding}":
+        # Recheck the current row after any concurrent report or contact lifecycle change.
+        expires = case(
+            (ApiKey.contact_operation.is_not(None), None),
+            (current_report, now + _DESKTOP_LINK_LIFETIME),
+            else_=ApiKey.contact_desktop_link_expires,
+        )
+    changed = rows.update({
+        "last_used_at": case((current_report, now), else_=ApiKey.last_used_at),
+        "contact_desktop_link_expires": expires,
+    }, synchronize_session=False)
+    if changed != 1:
         raise HTTPException(401, "Installation credential unavailable")
     identity = _identity(key)
     db.commit()

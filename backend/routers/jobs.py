@@ -671,6 +671,20 @@ def _active_contact_bindings(db, owner):
     return [binding for (binding,) in contacts if re.fullmatch(r"[0-9a-f]{64}", binding)]
 
 
+def _desktop_context_installations(db, owner):
+    observed = datetime.now(timezone.utc)
+    rows = db.query(ApiKey.installation_binding, ApiKey.contact_desktop_link_expires).filter(
+        ApiKey.github_id == owner, ApiKey.scope == "contact", ApiKey.revoked_at.is_(None),
+        ApiKey.contact_operation.is_(None), ApiKey.installation_binding.isnot(None),
+        ApiKey.contact_desktop_link_expires > observed,
+    ).order_by(ApiKey.installation_binding)
+    return [
+        {"binding": binding, "observed_at": observed.isoformat(),
+         "expires_at": expires.replace(tzinfo=timezone.utc).isoformat()}
+        for binding, expires in rows if re.fullmatch(r"[0-9a-f]{64}", binding)
+    ]
+
+
 def _approval_observation(row, observed):
     if row.revoked:
         return "revoked"
@@ -794,12 +808,18 @@ def list_jobs(
         pending = [(job, item) for job, item in zip(jobs, serialized) if job.owner_github_id == owner
                    and job.status == "pending" and job.tool_type == _VARDRGATE
                    and (job.authorization_contract_required or job.managed_approval_id)]
+        enabled = getattr(request.app.state, "managed_worker_enabled", False)
         linked = [(job, item) for job, item in pending if job.managed_approval_id]
         if linked:
             _observe_registered_approvals(db, owner, program_id, linked)
+            if enabled:
+                installations = _desktop_context_installations(db, owner)
+                if installations:
+                    for _, item in linked:
+                        if item["managed_approval"]["state"] != "unavailable":
+                            item["local_context_installations"] = installations
         eligible = [item for job, item in pending if job.managed_approval_id is None]
         if eligible:
-            enabled = getattr(request.app.state, "managed_worker_enabled", False)
             bindings = _active_contact_bindings(db, owner) if enabled else []
             for item in eligible:
                 item["local_review_installations"] = bindings

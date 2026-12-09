@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { JobEvent, ScanJobUI, LogLine } from "../../types";
 import { SessionExpiredError, useAppContext } from "../../context/AppContext";
 import { TOOLS, fmtClock, fmtDur } from "./mockData";
+import { browserOffline, localContextIsCurrent, readClientClock, type ClientClock } from "../../lib/localContext";
 
 const APPROVAL_STATUS = {
   registered: "Map has a signed approval registered for this job.",
@@ -171,6 +172,8 @@ const POLL_MS = 3000;
 
 type TerminalProps = {
   job: ScanJobUI | null;
+  engagementId: string;
+  statusClock: ClientClock;
   accent: string;
   onClose: () => void;
   onRetry: (id: string) => void;
@@ -190,7 +193,9 @@ const TOOL_TO_REVIEW_TAB: Record<string, string> = {
   nmap:      "services", // jobs queued before Nmap left the supported toolkit
 };
 
-export default function Terminal({ job, accent, onClose, onRetry, onCancel, onRequestRun, runRequestInFlight, onDelete }: TerminalProps) {
+export default function Terminal({
+  job, engagementId, statusClock, accent, onClose, onRetry, onCancel, onRequestRun, runRequestInFlight, onDelete,
+}: TerminalProps) {
   const { authFetch, navigate, dispatch } = useAppContext();
   // Cache tagged with jobId — stale cache from a previous job never renders
   const [eventsCache, setEventsCache] = useState<{ jobId: string; events: JobEvent[] } | null>(null);
@@ -250,6 +255,10 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onRe
   const localReview = job.localReview;
   const reviewInstallations = localReview?.installations.filter(
     binding => typeof binding === "string" && /^[0-9a-f]{64}$/.test(binding)) ?? [];
+  const contextInstallations = !browserOffline() && job.localContext?.engagementId === engagementId
+    && RECEIPT_UUID.test(job.id) && RECEIPT_UUID.test(engagementId)
+    ? job.localContext.installations.filter(installation => localContextIsCurrent(installation, statusClock))
+    : [];
   const isFull = process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full";
   const isManagedGate = isFull && job.tool === "vardrgate_api_test" && job.requiresManagedAuthorization;
   const statusColor =
@@ -308,6 +317,15 @@ export default function Terminal({ job, accent, onClose, onRetry, onCancel, onRe
         <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
           <p>{APPROVAL_STATUS[job.managedApproval.state] ?? APPROVAL_STATUS.unavailable}</p>
           <p>Checked {new Date(job.managedApproval.observed_at).toLocaleString()}.</p>
+          {contextInstallations.map(installation => (
+            <a key={installation.binding} className="block underline"
+               href={`vardrsec-contact-${installation.binding}:context/${engagementId}/${job.id}`}
+               onClick={event => {
+                 if (browserOffline() || !localContextIsCurrent(installation, readClientClock())) event.preventDefault();
+               }}>
+              Check local job status on installation {installation.binding.slice(0, 12)}
+            </a>
+          ))}
           {job.managedApproval.state === "registered" && (
             <p>Use this job ID in the local owner workflow on the installation. Launch still requires current local authorization and successful worker checks.</p>
           )}

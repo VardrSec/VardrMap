@@ -1,3 +1,5 @@
+import type { LocalContextInstallation } from "./lib/localContext";
+
 export type ScopeItem = { id: string; value: string; kind: string; notes: string; max_severity?: string };
 export type ImportRecord = { id: string; tool_type: string; filename: string; imported_count: number };
 export type ReconItem = {
@@ -241,6 +243,7 @@ export type ScanJob = {
   managed_approval?: ManagedApprovalObservation;
   run_requested_at?: string | null;
   local_review_installations?: string[];
+  local_context_installations?: { binding: string; observed_at: string; expires_at: string }[];
   managed_review_disabled?: boolean;
   authorization_contract_required?: boolean;
   id: string; program_id: string; tool_type: string; target_source: string;
@@ -279,6 +282,7 @@ export type ToolDef = {
 
 export type ScanJobUI = {
   localReview?: { engagementId: string; installations: string[]; disabled: boolean };
+  localContext?: { engagementId: string; installations: LocalContextInstallation[] };
   requiresManagedAuthorization?: boolean;
   managedApproval?: ManagedApprovalObservation;
   runRequestedAt?: string | null;
