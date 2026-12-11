@@ -288,7 +288,14 @@ describe("AuthorizationCoveragePanel pagination", () => {
   }, 15_000); // Rendering both full pages can exceed the default deadline on a shared CPU.
 
   it.each(["filter", "sort"])("returns to the first page when the %s changes", async (control) => {
-    const { authFetch } = renderWithApp(<AuthorizationCoveragePanel engagementId="eng-1" />, { routes });
+    const { authFetch } = renderWithApp(<AuthorizationCoveragePanel engagementId="eng-1" />, {
+      routes: {
+        ...routes,
+        [url]: { body: { ...first, filtered_total: 502, operations: [coverage.operations[0]] } },
+        [filteredUrl]: { body: { ...first, operations: [untested[0]] } },
+        [sortedUrl]: { body: { ...first, operations: [untested[0]] } },
+      },
+    });
     const filter = await screen.findByRole("button", { name: /No reviewed test/ });
     await userEvent.click(filter);
     await userEvent.click(screen.getByRole("button", { name: "Next page" }));
