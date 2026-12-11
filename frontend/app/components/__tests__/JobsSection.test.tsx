@@ -189,6 +189,50 @@ describe("JobsSection", () => {
     }
   });
 
+
+  it("loads the verified Ordinary review link after the request receipt without waiting for a poll", async () => {
+    const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    jest.useFakeTimers();
+    const job = { ...NEW_JOB, id: STATUS_JOB.id, program_id: STATUS_JOB.program_id, tool_type: "httpx",
+      run_requested_at: null };
+    const list = `/engagements/${job.program_id}/jobs`;
+    const request = `${list}/${job.id}/run-request`;
+    const requestedAt = "2026-12-09T12:00:00Z";
+    const routes = makeAuthFetch(BASE_ROUTES);
+    let saved = false;
+    const authFetch = jest.fn(async (path: string, init?: RequestInit) => {
+      if (path === request) {
+        saved = true;
+        return mockResponse({ body: { job_id: job.id, requested_at: requestedAt } });
+      }
+      if (path === list) return mockResponse({ body: { jobs: saved ? [{
+        ...job, run_requested_at: requestedAt, ordinary_review_installations: [{
+          binding: STATUS_BINDING, observed_at: requestedAt, expires_at: "2026-12-09T12:05:00Z",
+        }],
+      }] : [job] } });
+      return routes(path, init);
+    });
+    try {
+      const { unmount } = renderWithApp(<JobsSection engagementId={job.program_id} />, { overrides: { authFetch } });
+      await act(async () => {});
+      fireEvent.click(screen.getByRole("row", { name: /httpx/i }));
+      expect(screen.queryByRole("link", { name: /Review run request/ })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Request run" }));
+      await act(async () => {});
+      expect(screen.getByRole("link", { name: /Review run request/ })).toHaveAttribute(
+        "href", `vardrsec-contact-${STATUS_BINDING}:ordinary-review/${job.program_id}/${job.id}`,
+      );
+      expect(authFetch.mock.calls.filter(([path]) => path === list)).toHaveLength(2);
+      expect(authFetch.mock.calls.filter(([, init]) => init?.method === "POST")).toEqual([[request, { method: "POST" }]]);
+      unmount();
+    } finally {
+      jest.useRealTimers();
+      env.restore();
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
+  });
+
   it("keeps a confirmed request when an earlier Jobs poll returns", async () => {
     const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
     localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
@@ -198,7 +242,10 @@ describe("JobsSection", () => {
       const request = `${list}/${NEW_JOB.id}/run-request`;
       const job = { ...NEW_JOB, tool_type: "httpx", run_requested_at: null };
       const snapshot = mockResponse({ body: { jobs: [job] } });
-      const routes = makeAuthFetch({ ...BASE_ROUTES, [`GET ${list}`]: { body: { jobs: [job] } } });
+      const requestId = "70b1ada5-e8ba-5347-8ecd-cc1bfef3b0a4";
+      const routes = makeAuthFetch({ ...BASE_ROUTES, [`GET ${list}`]: { body: { jobs: [job] } },
+        [`GET /jobs/${job.id}/execution`]: { body: { job_id: job.id, state: "uncertain", termination_confirmed: false,
+          ordinary_claim_observed: true, ordinary_evidence_verification: "local-journal-v1", ordinary_request_id: requestId, ordinary_run_id: "f".repeat(32) } } });
       let resolvePoll!: (response: Response) => void;
       const poll = new Promise<Response>(resolve => { resolvePoll = resolve; });
       let resolveRequest!: (response: Response) => void;
@@ -223,11 +270,14 @@ describe("JobsSection", () => {
       fireEvent.click(recording);
       expect(authFetch.mock.calls.filter(([path]) => path === request)).toEqual([[request, { method: "POST" }]]);
 
-      await act(async () => { resolveRequest(mockResponse({ body: { job_id: job.id, requested_at: "2026-12-07T10:00:00+00:00" } })); });
+      await act(async () => { resolveRequest(mockResponse({ body: { job_id: job.id, requested_at: "2026-12-07T10:00:00+00:00", request_id: requestId } })); });
       expect(screen.getByText(/^Run requested /)).toBeVisible();
       await act(async () => { resolvePoll(snapshot); });
       expect(screen.getByText(/^Run requested /)).toBeVisible();
       expect(screen.queryByRole("button", { name: "Request run" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Check execution status" }));
+      await act(async () => {});
+      expect(screen.getByText(requestId)).toBeVisible();
     } finally {
       jest.useRealTimers();
       env.restore();
@@ -341,6 +391,161 @@ describe("JobsSection", () => {
       unmount();
     } finally {
       jest.useRealTimers();
+      env.restore();
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
+  });
+
+  it("shows the exact Ordinary handoffs and refuses stale desktop dispatch", async () => {
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+    jest.useFakeTimers({ now: new Date("2030-04-01T00:00:00Z") });
+    const lease = { binding: STATUS_BINDING, observed_at: "2026-12-09T10:00:00Z", expires_at: "2026-12-09T10:00:02.500Z" };
+    const { id, program_id } = STATUS_JOB;
+    const job = { ...NEW_JOB, id, program_id, tool_type: "httpx", run_requested_at: lease.observed_at,
+      ordinary_review_installations: [lease] };
+    const receipt = { job_id: id, state: "failed", termination_confirmed: false,
+      ordinary_journal_recovery: { ...lease, job_id: id, engagement_id: program_id,
+        run_id: "1".repeat(32), association_sha256: "2".repeat(64) } };
+    try {
+      const { unmount, authFetch } = renderWithApp(<JobsSection engagementId={program_id} />, { routes: {
+        ...BASE_ROUTES,
+        [`GET /engagements/${program_id}/jobs`]: { body: { jobs: [job] } },
+        [`GET /jobs/${id}/execution`]: { body: receipt },
+      } });
+      await act(async () => {});
+      fireEvent.click(screen.getByRole("row", { name: /httpx/i }));
+      const review = screen.getByRole("link", { name: /Review run request/ });
+      expect(review).toHaveAttribute("href", `vardrsec-contact-${STATUS_BINDING}:ordinary-review/${program_id}/${id}`);
+      expect(screen.queryByRole("link", { name: /Prepare evidence recovery/ })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /Check execution status/ }));
+      await act(async () => {});
+      const recover = screen.getByRole("link", { name: /Recover evidence/ });
+      expect(recover).toHaveAttribute("href", `vardrsec-contact-${STATUS_BINDING}:ordinary-recover/${program_id}/${id}`);
+      const onLine = jest.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
+      try {
+        expect(fireEvent.click(review)).toBe(false);
+        expect(fireEvent.click(recover)).toBe(false);
+      } finally {
+        onLine.mockRestore();
+      }
+      await act(async () => { jest.advanceTimersByTime(2500); });
+      expect(fireEvent.click(recover)).toBe(false);
+      await act(async () => { jest.advanceTimersByTime(500); });
+      expect(screen.queryByRole("link", { name: /Review run request|Recover evidence/ })).toBeNull();
+      expect(authFetch.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
+      unmount();
+    } finally {
+      jest.useRealTimers();
+      env.restore();
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
+  });
+
+  it.each(["uncertain", "matching", "missing", "unknown", "sibling", "invalid"])(
+    "shows an observed queue claim and offers only its matching terminal record (%s)", async (scenario) => {
+      localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+      const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+      const { id, program_id } = STATUS_JOB;
+      const requestId = "70b1ada5-e8ba-5347-8ecd-cc1bfef3b0a4";
+      const runId = "f".repeat(32);
+      const receipt = {
+        job_id: id, state: scenario === "uncertain" ? "uncertain" : "failed", termination_confirmed: false,
+        ordinary_claim_observed: true, ordinary_request_id: scenario === "invalid" ? null : requestId,
+        ordinary_run_id: runId,
+        ordinary_evidence_verification: scenario === "missing" ? undefined : scenario === "unknown" ? "unknown" : "local-journal-v1",
+        ordinary_journal_recovery: {
+          job_id: id, engagement_id: program_id, run_id: scenario === "sibling" ? "a".repeat(32) : runId,
+          binding: STATUS_BINDING, association_sha256: "2".repeat(64),
+          observed_at: "2026-12-09T10:00:00Z", expires_at: "2026-12-09T10:00:25Z",
+        },
+      };
+      try {
+        const job = { ...NEW_JOB, id, program_id, tool_type: "httpx", status: "running",
+          run_requested_at: "2026-12-09T10:00:00Z", run_request_id: requestId };
+        const { authFetch } = renderWithApp(<JobsSection engagementId={program_id} />, { routes: {
+          ...BASE_ROUTES, [`GET /engagements/${program_id}/jobs`]: { body: { jobs: [job] } },
+          [`GET /jobs/${id}/execution`]: { body: receipt },
+        } });
+        await userEvent.click(await screen.findByRole("row", { name: /httpx/i }));
+        await userEvent.click(screen.getByRole("button", { name: "Check execution status" }));
+        if (["invalid", "missing", "unknown"].includes(scenario)) {
+          expect(await screen.findByText(/invalid queue claim receipt/)).toBeVisible();
+        } else {
+          expect(await screen.findByText(runId)).toBeVisible();
+          expect(screen.getByText(requestId)).toBeVisible();
+        }
+        expect(screen.queryByRole("link", { name: /Recover evidence/ })).toBeNull();
+        if (scenario === "matching") {
+          expect(screen.getByText(/Reported run/)).toBeVisible();
+          expect(screen.getByRole("link", { name: /Check original evidence on installation/ })).toBeVisible();
+        } else expect(screen.queryByRole("link", { name: /Check original evidence/ })).toBeNull();
+        expect(screen.queryByText("Termination confirmed.")).toBeNull();
+        expect(authFetch.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
+      } finally {
+        env.restore();
+        localStorage.removeItem("vardrmap:jobs:prefs");
+      }
+    },
+  );
+
+  it("requires a fresh Stop receipt for the original Ordinary execution after reconnect", async () => {
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+    const online = jest.spyOn(window.navigator, "onLine", "get").mockReturnValue(true);
+    const { id, program_id } = STATUS_JOB;
+    const requestId = "70b1ada5-e8ba-5347-8ecd-cc1bfef3b0a4";
+    const job = { ...NEW_JOB, id, program_id, tool_type: "httpx", status: "running", run_request_id: requestId,
+      run_requested_at: "2026-12-09T10:00:00Z" };
+    const execution = { job_id: id, engagement_id: program_id, request_id: requestId, binding: STATUS_BINDING,
+      run_id: "f".repeat(32), association_sha256: "2".repeat(64) };
+    const pending = { job_id: id, state: "cancel_requested", termination_confirmed: false, ordinary_execution: execution };
+    const confirmed = { ...pending, state: "cancelled", termination_confirmed: true, ordinary_request_id: requestId,
+      stop: { run_id: execution.run_id, association_sha256: execution.association_sha256, outcome: "cancelled",
+        reason: "remote_stop_requested" },
+      ordinary_journal_recovery: { ...execution,
+        observed_at: "2026-12-09T10:00:00Z", expires_at: "2026-12-09T10:00:25Z" } };
+    const routes = makeAuthFetch({
+      ...BASE_ROUTES, [`GET /engagements/${program_id}/jobs`]: { body: { jobs: [job] } },
+    });
+    let resolveLate!: (response: Response) => void;
+    const late = new Promise<Response>(resolve => { resolveLate = resolve; });
+    let reply: Response | Promise<Response> = mockResponse({ body: pending });
+    const authFetch = jest.fn((path: string, init?: RequestInit) =>
+      path === `/jobs/${id}/execution` ? Promise.resolve(reply) : routes(path, init));
+    try {
+      renderWithApp(<JobsSection engagementId={program_id} />, { overrides: { authFetch } });
+      await userEvent.click(await screen.findByRole("row", { name: /httpx/i }));
+      await userEvent.click(screen.getByRole("button", { name: "Check execution status" }));
+      expect(await screen.findByText(/Stop requested\. Awaiting Runner confirmation/)).toBeVisible();
+      expect(screen.queryByRole("link", { name: /Check original evidence/ })).toBeNull();
+      reply = late;
+      await userEvent.click(screen.getByRole("button", { name: "Check execution status" }));
+      online.mockReturnValue(false);
+      act(() => window.dispatchEvent(new Event("offline")));
+      await act(async () => resolveLate(mockResponse({ body: confirmed })));
+      expect(screen.getByText(/Execution outcome uncertain.*Browser connection lost/)).toBeVisible();
+      expect(screen.queryByText(/Runner confirmed termination/)).toBeNull();
+
+      reply = mockResponse({ body: { ...confirmed, ordinary_execution: { ...execution, binding: "b".repeat(64) } } });
+      online.mockReturnValue(true);
+      act(() => window.dispatchEvent(new Event("online")));
+      expect(await screen.findByText(/different Ordinary execution receipt/)).toBeVisible();
+      expect(screen.queryByRole("link", { name: /Check original evidence/ })).toBeNull();
+      reply = mockResponse({ body: { ...confirmed, stop: { ...confirmed.stop, run_id: "e".repeat(32) } } });
+      await userEvent.click(screen.getByRole("button", { name: "Check execution status" }));
+      expect(await screen.findByText(/did not provide a matching Ordinary Stop receipt/)).toBeVisible();
+      expect(screen.queryByText(/Runner confirmed termination/)).toBeNull();
+      expect(screen.queryByRole("link", { name: /Check original evidence/ })).toBeNull();
+
+      reply = mockResponse({ body: confirmed });
+      await userEvent.click(screen.getByRole("button", { name: "Check execution status" }));
+      expect(await screen.findByText(/Runner confirmed termination/)).toBeVisible();
+      expect(screen.getByText(execution.run_id)).toBeVisible();
+      expect(screen.getByRole("link", { name: /Check original evidence/ })).toHaveAttribute(
+        "href", `vardrsec-contact-${execution.binding}:ordinary-recover/${program_id}/${id}`);
+    } finally {
+      online.mockRestore();
       env.restore();
       localStorage.removeItem("vardrmap:jobs:prefs");
     }
@@ -544,11 +749,58 @@ describe("JobsSection", () => {
         expect(authFetch.mock.calls.some(([path]) => path === executionPath)).toBe(false);
         await userEvent.click(screen.getByRole("button", { name: "Check execution status" }));
         expect(await screen.findByText(/^No execution receipt available for this job\./)).toBeVisible();
-        expect(authFetch).toHaveBeenCalledWith(executionPath, { cache: "no-store" });
+        expect(authFetch).toHaveBeenCalledWith(executionPath, { cache: "no-store", signal: expect.any(AbortSignal) });
       } else {
         expect(screen.queryByText(guidance)).toBeNull();
       }
       expect(authFetch.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
+    } finally {
+      env.restore();
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
+  });
+
+  it("shows server event times in UTC without inventing times for undated events", async () => {
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const job = { ...NEW_JOB, status: "failed" };
+    const event = { job_id: job.id };
+    try {
+      renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { routes: {
+        ...BASE_ROUTES,
+        [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [job] } },
+        [`GET /jobs/${job.id}/events`]: { body: { events: [
+          { ...event, id: "claim", kind: "started", text: "Synthetic claim observed", created_at: "2026-12-07T10:11:12" },
+          { ...event, id: "running", kind: "running", text: "Synthetic progress observed", created_at: "2026-12-07T12:11:14+02:00" },
+          { ...event, id: "missing", kind: "log", text: "Synthetic undated event", created_at: null },
+          { ...event, id: "invalid", kind: "failed", text: "Synthetic event with invalid time", created_at: "invalid" },
+        ] } },
+      } });
+      await userEvent.click(await screen.findByRole("row", { name: /nuclei/i }));
+      expect(await screen.findByText("2026-12-07 10:11:12 UTC")).toHaveAttribute("datetime", "2026-12-07T10:11:12.000Z");
+      expect(screen.getByText("2026-12-07 10:11:14 UTC")).toHaveAttribute("datetime", "2026-12-07T10:11:14.000Z");
+      expect(screen.getByText("Synthetic undated event").parentElement?.querySelector("time")).toBeNull();
+      expect(screen.getByText("Synthetic event with invalid time").parentElement?.querySelector("time")).toBeNull();
+    } finally {
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
+  });
+
+  it("holds Full evidence recovery when a terminal receipt has no recovery binding", async () => {
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+    try {
+      const job = { ...NEW_JOB, status: "done" };
+      renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { routes: {
+        ...BASE_ROUTES,
+        [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [job] } },
+        [`GET /jobs/${job.id}/execution`]: { body: {
+          job_id: job.id, state: "completed", termination_confirmed: false,
+        } },
+      } });
+      await userEvent.click(await screen.findByRole("row", { name: /nuclei/i }));
+      await userEvent.click(await screen.findByRole("button", { name: "Check execution status" }));
+      expect(await screen.findByText("Local evidence recovery is unavailable. Map has no recovery binding for this attempt.")).toBeVisible();
+      expect(screen.queryByRole("link", { name: /Check local evidence/ })).toBeNull();
     } finally {
       env.restore();
       localStorage.removeItem("vardrmap:jobs:prefs");
@@ -563,7 +815,7 @@ describe("JobsSection", () => {
     const binding = "b".repeat(64);
     const attempt = "f124ebdc-38ea-452b-a231-59e43d739d48";
     const receipt = { job_id: running.id, state: "cancel_requested", termination_confirmed: false, managed_attempt_id: attempt,
-      journal_recovery: { installations: [binding, "invalid"] } };
+      journal_recovery: { engagement_id: PROGRAM_ID, association_sha256: "a".repeat(64), installations: [binding, "invalid"] } };
     const routes = {
       ...BASE_ROUTES,
       [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [running] } },
@@ -578,6 +830,10 @@ describe("JobsSection", () => {
     expect(screen.getByRole("link", { name: /Check local evidence/ })).toHaveAttribute("href",
       `vardrsec-contact-${binding}:recover/${running.id}/${attempt}`);
     expect(screen.getByText(/Local evidence stays held/)).toBeVisible();
+    receipt.journal_recovery.engagement_id = "wrong-engagement";
+    await userEvent.click(check);
+    expect(await screen.findByText(/Stop requested\. Awaiting Runner confirmation/)).toBeVisible();
+    expect(screen.queryByRole("link", { name: /Check local evidence/ })).toBeNull();
     env.restore();
     Object.assign(receipt, { state: "cancelled", termination_confirmed: true, job_id: "different-job" });
     await userEvent.click(check);
@@ -589,9 +845,144 @@ describe("JobsSection", () => {
     await userEvent.click(check);
     expect(await screen.findByText(/Runner confirmed termination/)).toBeInTheDocument();
     expect(screen.queryByText("malformed")).not.toBeInTheDocument();
-    expect(authFetch).toHaveBeenCalledWith(path, { cache: "no-store" });
+    expect(authFetch).toHaveBeenCalledWith(path, { cache: "no-store", signal: expect.any(AbortSignal) });
     expect(authFetch.mock.calls.some(([, init]) => init?.method && init.method !== "GET")).toBe(false);
     localStorage.removeItem("vardrmap:jobs:prefs");
+  });
+
+  it.each([
+    ["active", "Runner holds an active execution lease."],
+    ["cancel_requested", "Stop requested. Awaiting Runner confirmation."],
+  ])("marks a previously observed %s outcome uncertain on disconnect", async (state, message) => {
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const online = jest.spyOn(window.navigator, "onLine", "get").mockReturnValue(true);
+    const job = { ...NEW_JOB, status: "running" };
+    try {
+      renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { routes: {
+        ...BASE_ROUTES,
+        [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [job] } },
+        [`GET /jobs/${job.id}/execution`]: { body: { job_id: job.id, state, termination_confirmed: false } },
+      } });
+      await userEvent.click(await screen.findByRole("row", { name: /nuclei/i }));
+      await userEvent.click(screen.getByRole("button", { name: "Check execution status" }));
+      expect(await screen.findByText(new RegExp(message))).toBeVisible();
+      online.mockReturnValue(false);
+      act(() => window.dispatchEvent(new Event("offline")));
+      expect(screen.getByText(/Execution outcome uncertain\. Runner termination is unconfirmed/)).toBeVisible();
+      expect(screen.queryByText(new RegExp(message))).toBeNull();
+    } finally {
+      online.mockRestore();
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
+  });
+
+  it("does not adopt an in-flight receipt after an offline event", async () => {
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const online = jest.spyOn(window.navigator, "onLine", "get").mockReturnValue(true);
+    const job = { ...NEW_JOB, status: "running" };
+    const routes = makeAuthFetch({
+      ...BASE_ROUTES,
+      [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [job] } },
+    });
+    let finish!: (response: Response) => void;
+    const response = new Promise<Response>(resolve => { finish = resolve; });
+    const authFetch = jest.fn((path: string, init?: RequestInit) =>
+      path === `/jobs/${job.id}/execution` ? response : routes(path, init));
+    try {
+      renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { overrides: { authFetch } });
+      await userEvent.click(await screen.findByRole("row", { name: /nuclei/i }));
+      await userEvent.click(screen.getByRole("button", { name: "Check execution status" }));
+      online.mockReturnValue(false);
+      act(() => window.dispatchEvent(new Event("offline")));
+      await act(async () => finish(mockResponse({ body: {
+        job_id: job.id, state: "cancelled", termination_confirmed: true,
+      } })));
+      expect(screen.getByText(/Execution outcome uncertain\. Runner termination is unconfirmed/)).toBeVisible();
+      expect(screen.queryByText(/Runner confirmed termination/)).toBeNull();
+      const call = authFetch.mock.calls.find(([path]) => path === `/jobs/${job.id}/execution`);
+      expect(call?.[1]?.signal?.aborted).toBe(true);
+    } finally {
+      online.mockRestore();
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
+  });
+
+  it("bounds refresh of a live lease and ignores a reply received after the deadline", async () => {
+    jest.useFakeTimers();
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const job = { ...NEW_JOB, status: "running" };
+    const path = `/jobs/${job.id}/execution`;
+    const routes = makeAuthFetch({
+      ...BASE_ROUTES,
+      [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [job] } },
+    });
+    const initial = mockResponse({ body: { job_id: job.id, state: "active", termination_confirmed: false } });
+    let finish!: (response: Response) => void;
+    const delayed = new Promise<Response>(resolve => { finish = resolve; });
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const authFetch = jest.fn((request: string, init?: RequestInit) => {
+      if (request !== path) return routes(request, init);
+      signals.push(init?.signal);
+      return signals.length === 1 ? Promise.resolve(initial) : delayed;
+    });
+    try {
+      const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime });
+      renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, { overrides: { authFetch } });
+      await user.click(await screen.findByRole("row", { name: /nuclei/i }));
+      await user.click(screen.getByRole("button", { name: "Check execution status" }));
+      expect(await screen.findByText(/Runner holds an active execution lease/)).toBeVisible();
+      await act(async () => { jest.advanceTimersByTime(3000); });
+      expect(signals).toHaveLength(2);
+      await act(async () => { jest.advanceTimersByTime(5000); });
+      expect(signals[1]?.aborted).toBe(true);
+      expect(screen.getByText(/Execution outcome uncertain\. Runner termination is unconfirmed/)).toBeVisible();
+      expect(screen.queryByText(/Runner holds an active execution lease/)).toBeNull();
+      expect(screen.getByRole("button", { name: "Check execution status" })).toBeEnabled();
+      await act(async () => finish(mockResponse({ body: { job_id: job.id, state: "cancelled", termination_confirmed: true } })));
+      expect(screen.queryByText(/Runner confirmed termination/)).toBeNull();
+      await act(async () => { jest.advanceTimersByTime(10000); });
+      expect(signals).toHaveLength(2);
+    } finally {
+      jest.useRealTimers();
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
+  });
+
+  it.each([true, false])("only shows failed-terminal proof for the exact selected attempt (%s)", async matches => {
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    const online = jest.spyOn(window.navigator, "onLine", "get").mockReturnValue(true);
+    const job = { ...STATUS_JOB, status: "failed" };
+    const engagement = job.program_id;
+    const attempt = "f124ebdc-38ea-452b-a231-59e43d739d48";
+    try {
+      renderWithApp(<JobsSection engagementId={engagement} />, { routes: {
+        ...BASE_ROUTES,
+        [`GET /engagements/${engagement}/jobs`]: { body: { jobs: [job] } },
+        [`GET /jobs/${job.id}/execution`]: { body: {
+          job_id: job.id, state: "failed", termination_confirmed: false, managed_attempt_id: attempt,
+          managed_stop: {
+            job_id: job.id, engagement_id: engagement,
+            attempt_id: matches ? attempt : "22222222-0000-4000-8000-000000000001",
+            outcome: "failed", termination_confirmed: true,
+          },
+        } },
+      } });
+      await userEvent.click(await screen.findByRole("row", { name: /api assessment|vardrgate/i }));
+      await userEvent.click(screen.getByRole("button", { name: "Check execution status" }));
+      expect(await screen.findByText(/Runner reported failure/)).toBeVisible();
+      if (matches) {
+        expect(screen.getByText("Termination confirmed.")).toBeVisible();
+        online.mockReturnValue(false);
+        act(() => window.dispatchEvent(new Event("offline")));
+        expect(screen.getByText("Termination confirmed.")).toBeVisible();
+        expect(screen.getByText(/Runner reported failure/)).toBeVisible();
+      } else {
+        expect(screen.queryByText("Termination confirmed.")).toBeNull();
+      }
+    } finally {
+      online.mockRestore();
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
   });
 
   it.each([

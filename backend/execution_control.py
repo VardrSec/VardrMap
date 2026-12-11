@@ -105,8 +105,18 @@ class ControlRequest(ClaimControl):
     token: str = Field(min_length=32, max_length=100)
 
 
+class OrdinaryStopReceipt(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    run_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    association_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    outcome: Literal["cancelled", "failed"]
+    reason: str = Field(min_length=1, max_length=128)
+
+
 class FinishControl(ControlRequest):
     outcome: Literal["completed", "failed", "cancelled", "uncertain"]
+    stop: OrdinaryStopReceipt | None = None
 
 
 def principal(request: Request):

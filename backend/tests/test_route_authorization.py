@@ -59,6 +59,8 @@ RUNNER_ROUTES = {
     ("POST", "/engagements/{program_id}/services"),
     ("GET", "/engagements/{program_id}/proposals"),
     ("POST", "/engagements/{program_id}/proposals"),
+    ("GET", "/engagements/{program_id}/jobs/{job_id}/ordinary-launch/{binding}"),
+    ("POST", "/engagements/{program_id}/jobs/{job_id}/ordinary-launch/{binding}"),
     ("GET", "/jobs/pending"),
     ("POST", "/jobs/{job_id}/claim"),
     ("GET", "/jobs/{job_id}/execution"),
@@ -81,7 +83,7 @@ VIEWER_WRITES = {
 
 # Path parameters validated against a fixed set before any lookup. They get a
 # valid value so the request reaches the access check.
-_FIXED_PARAMS = {"{scope_type}": "in", "{revision}": "1"}
+_FIXED_PARAMS = {"{scope_type}": "in", "{revision}": "1", "{binding}": "a" * 64}
 
 _WRITE_GUARDS = ("require_member_write", "_writable_engagement", "require_engagement_owner")
 _ENGAGEMENT_PREFIXES = ("/engagements/{program_id}", "/jobs/{job_id}")
@@ -126,6 +128,8 @@ def _url(route, engagement_and_job):
     while "{" in path:
         start = path.index("{")
         path = path[:start] + str(uuid.uuid4()) + path[path.index("}", start) + 1 :]
+    if "/ordinary-launch/" in path:
+        path += "?requested_at=2026-12-10T14%3A00%3A00%2B00%3A00"
     return path
 
 

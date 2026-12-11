@@ -597,6 +597,41 @@ class JobExecution(Base):
     duration_seconds = Column(Integer, nullable=False, default=0)
 
 
+class OrdinaryRecoveryAssociation(Base):
+    """Immutable cross-reference for one owned Ordinary execution."""
+
+    __tablename__ = "ordinary_recovery_associations"
+    __table_args__ = (UniqueConstraint("installation_binding", "run_id", name="uq_ordinary_recovery_run"),)
+    job_id = Column(String, ForeignKey("job_executions.job_id", ondelete="CASCADE"), primary_key=True)
+    engagement_id = Column(String, nullable=False)
+    installation_binding = Column(String(64), nullable=False)
+    run_id = Column(String(32), nullable=False)
+    association_sha256 = Column(String(64), nullable=False)
+    stop_receipt = Column(JSON(none_as_null=True), nullable=True)
+
+
+class OrdinaryClaimEvidence(Base):
+    """Evidence receipt for the first separately authorized plain claim."""
+
+    __tablename__ = "ordinary_claim_evidence"
+    __table_args__ = (
+        UniqueConstraint("installation_binding", "run_id", name="uq_ordinary_claim_run"),
+    )
+    job_id = Column(String, ForeignKey("scan_jobs.id", ondelete="CASCADE"), primary_key=True)
+    request_id = Column(String(36), nullable=False)
+    engagement_id = Column(String, nullable=False)
+    owner = Column(String, nullable=False)
+    origin = Column(String(500), nullable=False)
+    started_at = Column(DateTime, nullable=False)
+    upload_token_hash = Column(String(64), nullable=False)
+    installation_binding = Column(String(64), nullable=False)
+    run_id = Column(String(32), nullable=False)
+    association_sha256 = Column(String(64), nullable=False)
+    released = Column(Boolean, nullable=False, default=False)
+    terminal_status = Column(String(20), nullable=True)
+    terminal_at = Column(DateTime, nullable=True)
+
+
 class ManagedEnrollment(Base):
     """Explicit server-provisioned association; no enrollment API/bootstrap here."""
 
@@ -711,11 +746,27 @@ class ApiKey(Base):
     contact_expires = Column(DateTime)
     contact_verifier = Column(String(64))
     contact_desktop_link_expires = Column(DateTime)
+    contact_ordinary_review_expires = Column(DateTime)
+    contact_local_diagnostic_expires = Column(DateTime)
     revoked_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     last_used_at = Column(DateTime, nullable=True)
 
     user = relationship("User", back_populates="api_keys")
+
+
+class LocalDiagnostic(Base):
+    __tablename__ = "local_diagnostics"
+
+    request_id = Column(String(36), primary_key=True)
+    engagement_id = Column(String, ForeignKey("programs.id", ondelete="CASCADE"), nullable=False, index=True)
+    owner_id = Column(String, nullable=False)
+    installation_binding = Column(String(64), nullable=False)
+    state = Column(String(12), nullable=False)
+    result = Column(JSON(none_as_null=True))
+    requested_at = Column(DateTime, nullable=False)
+    observed_at = Column(DateTime)
+    stop_requested_at = Column(DateTime)
 
 
 class Service(Base):

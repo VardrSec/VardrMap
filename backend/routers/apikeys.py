@@ -54,7 +54,8 @@ def _local_owner(current_user):
 
 def _clear_operation():
     return dict(contact_operation=None, contact_stage=None, contact_action=None,
-                contact_expires=None, contact_verifier=None, contact_desktop_link_expires=None)
+                contact_expires=None, contact_verifier=None, contact_desktop_link_expires=None,
+                contact_ordinary_review_expires=None, contact_local_diagnostic_expires=None)
 
 
 @router.post("/auth/apikeys/contact/{key_id}/operations/{action}")
@@ -75,7 +76,8 @@ def request_contact_operation(key_id: UUID, action: Literal["rotate", "reconnect
     changed = rows.filter_by(contact_operation=key.contact_operation, revoked_at=key.revoked_at).update(
         dict(contact_operation=str(uuid4()), contact_action=action, contact_stage="requested",
              contact_expires=now + timedelta(minutes=15), contact_verifier=None,
-             contact_desktop_link_expires=None), synchronize_session=False)
+             contact_desktop_link_expires=None, contact_ordinary_review_expires=None,
+             contact_local_diagnostic_expires=None), synchronize_session=False)
     if changed != 1:
         raise HTTPException(409, "Installation changed; refresh status")
     db.commit()
@@ -167,7 +169,8 @@ def advance_contact_operation(operation: UUID, step: Literal["stage", "activate"
     elif step == "activate" and stage == "verified" and payload.verifier == key.contact_verifier:
         values = dict(id=op_id, key_hash=payload.verifier, contact_verifier=None, revoked_at=None,
                       created_at=datetime.now(timezone.utc), last_used_at=None, contact_stage="activated",
-                      contact_desktop_link_expires=None)
+                      contact_desktop_link_expires=None, contact_ordinary_review_expires=None,
+                      contact_local_diagnostic_expires=None)
     elif step == "activate" and stage == "activated" and payload.verifier == key.key_hash:
         return _operation(key)
     elif step == "finish" and stage == "activated" and payload.verifier == key.key_hash:
@@ -272,7 +275,9 @@ def contact_identity(key=Depends(_contact)):
 def record_contact(verifier=Depends(_contact_verifier), db: Session = Depends(get_db),
                    operation: UUID | None = Header(default=None, alias="X-Contact-Operation"),
                    identity_hint: str | None = Header(default=None, alias="X-Contact-Identity"),
-                   desktop_link: list[str] | None = Header(default=None, alias="X-Contact-Desktop-Link")):
+                   desktop_link: list[str] | None = Header(default=None, alias="X-Contact-Desktop-Link"),
+                   ordinary_review: list[str] | None = Header(default=None, alias="X-Contact-Ordinary-Review"),
+                   local_diagnostic: list[str] | None = Header(default=None, alias="X-Contact-Local-Diagnostic")):
     now = datetime.now(timezone.utc)
     if operation is not None:
         # Prove that the host can use the staged bearer over the contact transport.
@@ -292,17 +297,30 @@ def record_contact(verifier=Depends(_contact_verifier), db: Session = Depends(ge
     rows = db.query(ApiKey).filter_by(id=key.id, key_hash=verifier, github_id=key.github_id,
         scope="contact", installation_binding=key.installation_binding, revoked_at=None)
     current_report = or_(ApiKey.last_used_at.is_(None), ApiKey.last_used_at <= now)
-    expires = None
-    if desktop_link == ["job-context-v1"] and identity_hint == f"{key.id}:{key.installation_binding}":
-        # Recheck the current row after any concurrent report or contact lifecycle change.
-        expires = case(
+    exact_identity = identity_hint == f"{key.id}:{key.installation_binding}"
+
+    def expires_if_supported(supported, previous):
+        if not supported or not exact_identity:
+            return None
+        # Recheck the row after a concurrent report or contact lifecycle change.
+        return case(
             (ApiKey.contact_operation.is_not(None), None),
             (current_report, now + _DESKTOP_LINK_LIFETIME),
-            else_=ApiKey.contact_desktop_link_expires,
+            else_=previous,
         )
+
     changed = rows.update({
         "last_used_at": case((current_report, now), else_=ApiKey.last_used_at),
-        "contact_desktop_link_expires": expires,
+        "contact_desktop_link_expires": expires_if_supported(
+            desktop_link == ["job-context-v1"], ApiKey.contact_desktop_link_expires,
+        ),
+        "contact_ordinary_review_expires": expires_if_supported(
+            ordinary_review == ["ordinary-review-v1"], ApiKey.contact_ordinary_review_expires,
+        ),
+        "contact_local_diagnostic_expires": expires_if_supported(
+            desktop_link == ["job-context-v1"] and local_diagnostic == ["local-diagnostic-v1"],
+            ApiKey.contact_local_diagnostic_expires,
+        ),
     }, synchronize_session=False)
     if changed != 1:
         raise HTTPException(401, "Installation credential unavailable")

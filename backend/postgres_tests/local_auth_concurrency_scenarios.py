@@ -249,6 +249,125 @@ def contact_rotation(user_id):
         assert winners == [key.contact_verifier] and key.key_hash == predecessor
 
 
+def ordinary_claim_evidence(user_id):
+    import json
+    import secrets
+
+    from main import app
+    from models import Engagement, JobExecution, OrdinaryClaimEvidence, ScanJob
+
+    browser_origin = "https://workspace.example"
+    runner_origin = "https://vardrsec.localhost:41473"
+    engagement, job_id, dependency = (str(uuid4()) for _ in range(3))
+    key = "vmap_" + secrets.token_urlsafe(32)
+    binding = "a" * 64
+    contact_id = str(uuid4())
+    verifier = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
+    with SessionLocal() as db:
+        db.add(Engagement(id=engagement, name="Synthetic claim evidence", owner_github_id=user_id))
+        db.commit()
+        db.add_all([
+            ApiKey(github_id=user_id, scope="runner", key_hash=hashlib.sha256(key.encode()).hexdigest()),
+            ScanJob(id=dependency, program_id=engagement, owner_github_id=user_id,
+                    tool_type="httpx", target_source="scope", status="pending"),
+            ScanJob(id=job_id, program_id=engagement, owner_github_id=user_id,
+                    tool_type="httpx", target_source="scope", status="pending", depends_on=dependency),
+        ])
+        db.commit()
+
+    def enroll_matching_contact():
+        with SessionLocal() as db:
+            db.add(ApiKey(id=contact_id, github_id=user_id, scope="contact", installation_binding=binding,
+                          key_hash=verifier, contact_ordinary_review_expires=now() + timedelta(minutes=2)))
+            db.commit()
+
+    def browser_login(client):
+        response = client.post("/auth/local/login", json={"username": "operator", "password": PASSWORD},
+                               headers={"Origin": browser_origin})
+        assert response.status_code == 200, response.text
+        result = client.get("/auth/local/session")
+        assert result.status_code == 200, result.text
+        return {"Origin": browser_origin, "X-CSRF-Token": result.json()["csrfToken"]}
+
+    with TestClient(app, base_url="https://api.example") as browser:
+        request_headers = browser_login(browser)
+        requested = browser.post(f"/engagements/{engagement}/jobs/{job_id}/run-request", headers=request_headers)
+        assert requested.status_code == 200, requested.text
+        request_id = requested.json()["request_id"]
+
+    path = f"/jobs/{job_id}"
+    barrier = Barrier(2)
+
+    def claim(run_id, simultaneous=True):
+        header = json.dumps({"request_id": request_id, "run_id": run_id, "engagement_id": engagement,
+                             "installation_hint": binding}, separators=(",", ":"))
+        with TestClient(app, base_url=runner_origin) as runner:
+            if simultaneous:
+                barrier.wait(timeout=10)
+            return runner.post(path + "/claim", headers={
+                "Authorization": "Bearer " + key,
+                "X-Vardr-Ordinary-Evidence": header,
+            })
+
+    blocked = claim("0" * 32, simultaneous=False)
+    assert blocked.status_code == 409 and "dependency" in blocked.json()["detail"]
+    with SessionLocal() as db:
+        assert db.get(ScanJob, job_id).started_at is None
+        assert db.query(OrdinaryClaimEvidence).count() == 0
+        db.get(ScanJob, dependency).status = "done"
+        db.commit()
+
+    run_ids = ["1" * 32, "2" * 32]
+    with ThreadPoolExecutor(2) as pool:
+        attempts = list(pool.map(claim, run_ids))
+    assert sorted(item.status_code for item in attempts) == [200, 409], [item.text for item in attempts]
+    winner = next(item for item in attempts if item.is_success).json()
+    chosen = winner["ordinary_claim_evidence"]
+    assert chosen["request_id"] == request_id
+    assert chosen["run_id"] == run_ids[next(i for i, item in enumerate(attempts) if item.is_success)]
+    duplicate = claim(chosen["run_id"], simultaneous=False)
+    assert duplicate.status_code == 409 and "claim_nonce" not in duplicate.text
+    nonce = chosen["claim_nonce"]
+    assert nonce not in duplicate.text
+    digest = hashlib.sha256(json.dumps([
+        "vardrsec-ordinary-claim-evidence-v1", request_id, job_id, engagement, runner_origin + "/backend",
+        binding, chosen["run_id"], nonce,
+    ], ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
+    assert chosen["association_sha256"] == digest
+    engine.dispose()
+
+    with TestClient(app, base_url=runner_origin) as runner:
+        terminal = runner.patch(path, json={"status": "done"}, headers={
+            "Authorization": "Bearer " + key,
+            "X-Job-Upload-Token": winner["upload_token"],
+        })
+        assert terminal.status_code == 200, terminal.text
+    engine.dispose()
+
+    with TestClient(app, base_url="https://api.example") as browser:
+        browser_login(browser)
+        response = browser.get(path + "/execution")
+        assert response.status_code == 200, response.text
+        assert nonce not in response.text
+        assert "ordinary_journal_recovery" not in response.json()
+        enroll_matching_contact()
+        response = browser.get(path + "/execution")
+        assert response.status_code == 200 and nonce not in response.text
+        receipt = response.json()
+        assert receipt["state"] == "completed" and not receipt["termination_confirmed"]
+        assert receipt["ordinary_evidence_verification"] == "local-journal-v1"
+        assert receipt["ordinary_claim_observed"] is True and receipt["ordinary_request_id"] == request_id
+        assert receipt["ordinary_run_id"] == chosen["run_id"]
+        recovery = receipt["ordinary_journal_recovery"]
+        assert {field: recovery[field] for field in chosen if field not in {"request_id", "claim_nonce"}} == {
+            field: value for field, value in chosen.items() if field not in {"request_id", "claim_nonce"}
+        }
+    with SessionLocal() as db:
+        assert db.query(OrdinaryClaimEvidence).count() == 1
+        assert db.get(OrdinaryClaimEvidence, job_id).run_id == chosen["run_id"]
+        assert db.query(JobExecution).count() == 0
+
+
 if __name__ == "__main__":
     try:
         with SessionLocal() as db:
@@ -259,6 +378,7 @@ if __name__ == "__main__":
             "password_changes": password_changes,
             "active_request": active_request,
             "contact_rotation": contact_rotation,
+            "ordinary_claim_evidence": ordinary_claim_evidence,
         }[sys.argv[1]](user_id)
     finally:
         engine.dispose()

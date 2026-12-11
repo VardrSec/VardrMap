@@ -248,7 +248,7 @@ with engine.connect() as conn:
     refusal = downgrade.stderr.lower()
     if retained_head in {
         "0041persistentruntime", "0042jobuploadclaim", "0043installationcontact",
-        "0044contactoperation", "0045contactdesktoplink",
+        "0044contactoperation", "0045contactdesktoplink", "0046ordinaryreview", "0047ordinaryrecovery",
     }:
         assert "retain persistent identity, predecessor history, terminal/release and retirement proofs" in refusal
         assert "code-only rollback over v3 state is unsupported" in refusal

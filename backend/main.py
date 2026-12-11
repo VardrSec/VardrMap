@@ -20,7 +20,7 @@ from logging_config import configure_logging
 from managed_configuration import configure_managed
 from routers import api_surface, apikeys, assets, authorizations, clients, engagements, evidence, findings, imports, jobs, manual_tests, members, radar, recon, reports, runner, scan_profiles, scans, scope, services, settings, test_cases
 from routers import api_coverage, api_relationships, case_authoring, deliverables, finding_activity, playbooks, proposals
-from routers import local_auth
+from routers import local_auth, local_diagnostics
 
 auth_methods()  # Invalid provider configuration must fail closed at startup.
 
@@ -193,6 +193,7 @@ app.include_router(proposals.router)
 
 app.include_router(apikeys.router,      dependencies=_full)
 app.include_router(apikeys.contact_router)
+app.include_router(local_diagnostics.router)
 app.include_router(assets.router,       dependencies=_full)
 app.include_router(api_surface.router,  dependencies=_full)
 app.include_router(api_coverage.router, dependencies=_full)

@@ -5,6 +5,7 @@ import type { AuthorizationTestCase, JobPreview, PipelineStage, PolicyWarning, R
 import { parseRunnerStatus, runnerFreshness, runnerRecentlySeen } from "../lib/platformStatus";
 import { localContextInstallations, readClientClock } from "../lib/localContext";
 import GateAssessmentPanel from "./jobs/GateAssessmentPanel";
+import LocalDiagnostic from "./jobs/LocalDiagnostic";
 import { useAppContext } from "../context/AppContext";
 import { TOOLS } from "./jobs/mockData";
 import Bridge from "./jobs/Bridge";
@@ -51,8 +52,12 @@ function isRequestTimestamp(value: unknown): value is string {
   return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
 
+type RequestReceipt = { requestedAt: string; requestId?: string };
+
 function clearLocalContexts(jobs: ScanJobUI[]): ScanJobUI[] {
-  return jobs.map(job => job.localContext ? { ...job, localContext: undefined } : job);
+  return jobs.map(job => job.localContext || job.ordinaryReview
+    ? { ...job, localContext: undefined, ordinaryReview: undefined }
+    : job);
 }
 
 function mapToUI(job: ScanJob): ScanJobUI {
@@ -73,6 +78,7 @@ function mapToUI(job: ScanJob): ScanJobUI {
     requiresManagedAuthorization: job.authorization_contract_required === true,
     managedApproval: job.managed_approval,
     runRequestedAt: job.run_requested_at,
+    runRequestId: isRequestTimestamp(job.run_requested_at) ? job.run_request_id : undefined,
     status:    job.status as ScanJobUI["status"],
     targets:   0,
     progress,
@@ -91,7 +97,8 @@ function mapToUI(job: ScanJob): ScanJobUI {
 export default function JobsSection({
   engagementId, defaultTool, prefillEpoch, hideHeader,
 }: { engagementId: string; defaultTool?: string; prefillEpoch?: number; hideHeader?: boolean }) {
-  const { authFetch, selectedEngagement, navigate } = useAppContext();
+  const { authFetch, selectedEngagement, navigate, state } = useAppContext();
+  const diagnosticOwner = state?.session?.authMethod === "local" ? state.session.user?.githubId : undefined;
   const scopeCount  = selectedEngagement?.scope.in.length ?? 0;
   const programName = selectedEngagement?.name            ?? "Active Engagement";
 
@@ -146,7 +153,7 @@ export default function JobsSection({
     request: number;
     applied: number;
     ancillaryApplied: number;
-    receipts: ReadonlyMap<string, string>;
+    receipts: ReadonlyMap<string, RequestReceipt>;
   } | null>(null);
   useEffect(() => { jobsRef.current = jobs; }, [jobs]);
 
@@ -169,7 +176,7 @@ export default function JobsSection({
       setPulseKey((k) => k + 1);
     });
     let incoming: ScanJobUI[] | undefined;
-    const receipts = new Map<string, string>();
+    const receipts = new Map<string, RequestReceipt>();
     try {
       const jobsRes = await jobsResponse;
       const data = jobsRes.ok ? await jobsRes.json() : null;
@@ -177,9 +184,14 @@ export default function JobsSection({
         incoming = data.jobs.map((job: ScanJob) => {
           const ui = mapToUI(job);
           if (job.program_id !== engagementId) return ui;
-          if (isRequestTimestamp(job.run_requested_at)) receipts.set(job.id, job.run_requested_at);
+          if (isRequestTimestamp(job.run_requested_at)) {
+            receipts.set(job.id, { requestedAt: job.run_requested_at, requestId: ui.runRequestId });
+          }
           const installations = localContextInstallations(job.local_context_installations, started);
-          return installations.length ? { ...ui, localContext: { engagementId, installations } } : ui;
+          const ordinary = localContextInstallations(job.ordinary_review_installations, started);
+          if (installations.length) ui.localContext = { engagementId, installations };
+          if (ordinary.length) ui.ordinaryReview = { engagementId, installations: ordinary };
+          return ui;
         });
       }
     } catch { /* auth errors surfaced by authFetch */ }
@@ -187,19 +199,20 @@ export default function JobsSection({
     if (jobsLoad.current !== scope) return;
     // Reconciliation can use an exact immutable receipt even after a newer
     // display result has made the rest of this snapshot stale.
-    const requestedAt = receiptJobId && (receipts.get(receiptJobId) ?? scope.receipts.get(receiptJobId));
-    if (request < scope.applied) return requestedAt;
+    const receipt = receiptJobId ? receipts.get(receiptJobId) ?? scope.receipts.get(receiptJobId) : undefined;
+    if (request < scope.applied) return receipt;
     // A newer in-flight request cannot starve this completion. A newer result
     // that already applied, including failure, cannot be replaced by it.
     scope.applied = request;
     if (incoming) {
       scope.receipts = receipts;
       setJobs(previous => {
-        const confirmed = new Map(previous.map(job => [job.id, job.runRequestedAt]));
+        const confirmed = new Map(previous.map(job => [job.id, job]));
         return incoming.map(job => {
-          const requestedAt = confirmed.get(job.id);
+          const prior = confirmed.get(job.id);
           // A poll may have read the job before the immutable audit receipt was recorded.
-          return job.runRequestedAt === null && requestedAt ? { ...job, runRequestedAt: requestedAt } : job;
+          return job.runRequestedAt === null && prior?.runRequestedAt
+            ? { ...job, runRequestedAt: prior.runRequestedAt, runRequestId: prior.runRequestId } : job;
         });
       });
     } else {
@@ -207,7 +220,7 @@ export default function JobsSection({
     }
     setLoading(false);
 
-    return requestedAt;
+    return receipt;
   }, [authFetch, engagementId]);
 
   const loadProfiles = useCallback(async () => {
@@ -414,10 +427,11 @@ export default function JobsSection({
   async function requestRun(id: string) {
     const scope = jobsLoad.current;
     if (!scope || runRequestsInFlight.has(id)) return;
-    function retainReceipt(requestedAt: string) {
+    function retainReceipt({ requestedAt, requestId }: RequestReceipt) {
       if (jobsLoad.current !== scope) return;
       setJobs(previous => previous.map(job =>
-        job.id === id && job.runRequestedAt === null ? { ...job, runRequestedAt: requestedAt } : job));
+        job.id === id && (job.runRequestedAt === null || job.runRequestedAt === requestedAt)
+          ? { ...job, runRequestedAt: requestedAt, runRequestId: job.runRequestId ?? requestId } : job));
     }
     setRunRequestsInFlight(previous => new Set(previous).add(id));
     try {
@@ -429,7 +443,10 @@ export default function JobsSection({
           const receipt = await response.json();
           const requestedAt = receipt?.requested_at;
           if (receipt?.job_id === id && isRequestTimestamp(requestedAt)) {
-            retainReceipt(requestedAt);
+            if (jobsLoad.current === scope) {
+              retainReceipt({ requestedAt, requestId: receipt.request_id });
+              void loadJobs();
+            }
             return;
           }
         }
@@ -437,10 +454,10 @@ export default function JobsSection({
         // A lost reply can follow a successful audit write.
       }
       if (jobsLoad.current !== scope) return;
-      const requestedAt = await loadJobs(id);
+      const receipt = await loadJobs(id);
       if (jobsLoad.current !== scope) return;
-      if (requestedAt) {
-        retainReceipt(requestedAt);
+      if (receipt) {
+        retainReceipt(receipt);
       } else {
         flash(conflict ? "This job can no longer receive a run request." : "Run request unconfirmed. Refresh Jobs to check.");
       }
@@ -471,7 +488,8 @@ export default function JobsSection({
         flash("Cancellation outcome unknown for this job.");
         return;
       }
-      setJobs((p) => p.map((j) => (j.id === id ? mapToUI(updated) : j)));
+      setJobs((p) => p.map((j) => (j.id === id
+        ? { ...mapToUI(updated), runRequestedAt: j.runRequestedAt, runRequestId: j.runRequestId } : j)));
       if (updated.status === "running" && updated.execution_state === "cancel_requested") {
         flash("Stop requested. Awaiting Runner confirmation.");
       } else if (updated.status === "failed") {
@@ -557,6 +575,9 @@ export default function JobsSection({
       )}
 
       <ToastBanner msg={toast} accent={ACCENT} />
+
+      {diagnosticOwner && <LocalDiagnostic key={`${engagementId}:${diagnosticOwner}`}
+        engagement={engagementId} owner={diagnosticOwner} authFetch={authFetch} />}
 
       <Bridge
         accent={ACCENT}

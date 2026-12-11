@@ -3,19 +3,22 @@ import json
 import os
 import re
 import secrets
-from uuid import NAMESPACE_URL, uuid5
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import exists, or_, text
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session, aliased, load_only
 
 import assessments
 import enforcement
 import execution_control as control
+import job_run_requests
 import managed_authority
+from managed_stops import FAIL_CAUSES, stop_hash
+import ordinary_claim_evidence
+import ordinary_recovery
 from managed_wire import WireRefused, digest as managed_digest, timestamp
 import concurrency_budget
 import target_budget
@@ -46,6 +49,8 @@ from models import (
     ManagedApproval,
     ManagedContract,
     ManagedEnrollment,
+    ManagedResult,
+    ManagedStop,
     ReconItem,
     ScanItem,
     ScanJob,
@@ -679,12 +684,12 @@ def _local_job_status_enabled(request: Request) -> bool:
     )
 
 
-def _desktop_context_installations(db, owner):
+def _desktop_context_installations(db, owner, expiry=ApiKey.contact_desktop_link_expires):
     observed = datetime.now(timezone.utc)
-    rows = db.query(ApiKey.installation_binding, ApiKey.contact_desktop_link_expires).filter(
+    rows = db.query(ApiKey.installation_binding, expiry).filter(
         ApiKey.github_id == owner, ApiKey.scope == "contact", ApiKey.revoked_at.is_(None),
         ApiKey.contact_operation.is_(None), ApiKey.installation_binding.isnot(None),
-        ApiKey.contact_desktop_link_expires > observed,
+        expiry > observed,
     ).order_by(ApiKey.installation_binding)
     return [
         {"binding": binding, "observed_at": observed.isoformat(),
@@ -736,10 +741,6 @@ def _observe_registered_approvals(db, owner, program_id, linked):
 
 
 # Recording a request has no execution side effects. Runner never consumes this audit record.
-def _run_request_id(job_id):
-    return str(uuid5(NAMESPACE_URL, f"urn:vardrmap:job-run-request:{job_id}"))
-
-
 def _requestable_tool(job):
     if job.authorization_contract_required or job.managed_approval_id:
         return job.tool_type == _VARDRGATE
@@ -760,7 +761,7 @@ def request_job_run(program_id: str, job_id: str, current_user: dict = Depends(r
     if not _requestable_tool(job):
         raise HTTPException(409, "This tool has no supported Full run profile")
 
-    request_id = _run_request_id(job_id)
+    request_id = job_run_requests.request_id(job_id)
     # The pending check and insert are one statement on SQLite as well as PostgreSQL.
     # A stable primary key makes retrying a lost reply safe.
     db.execute(text("""
@@ -770,11 +771,11 @@ def request_job_run(program_id: str, job_id: str, current_user: dict = Depends(r
         ON CONFLICT (id) DO NOTHING
     """), {"rid": request_id, "owner": owner, "program": program_id, "job": job_id,
            "requested": datetime.now(timezone.utc).replace(tzinfo=None)})
-    record = db.query(AuditLog).filter_by(id=request_id, action="request_run", resource_type="scan_job",
-                                          resource_id=job_id, program_id=program_id, github_id=owner).one_or_none()
+    record = db.query(AuditLog).filter(*job_run_requests.exact_request(job_id, program_id, owner)).one_or_none()
     if record is None:
         raise HTTPException(409, "Only a pending job can receive a new run request")
-    receipt = {"job_id": job_id, "requested_at": record.timestamp.replace(tzinfo=timezone.utc).isoformat()}
+    receipt = {"job_id": job_id, "request_id": record.id,
+               "requested_at": record.timestamp.replace(tzinfo=timezone.utc).isoformat()}
     db.commit()
     return receipt
 
@@ -804,13 +805,23 @@ def list_jobs(
             and engagement.owner_github_id == owner):
         owned = [(job, item) for job, item in zip(jobs, serialized) if job.owner_github_id == owner and _requestable_tool(job)]
         if owned:
-            requested = dict(db.query(AuditLog.resource_id, AuditLog.timestamp).filter(
-                AuditLog.id.in_([_run_request_id(job.id) for job, _ in owned]), AuditLog.github_id == owner,
-                AuditLog.program_id == program_id, AuditLog.resource_type == "scan_job", AuditLog.action == "request_run",
-            ).all())
+            requested = {
+                job_id: (record_id, timestamp)
+                for record_id, job_id, timestamp in db.query(AuditLog.id, AuditLog.resource_id, AuditLog.timestamp).filter(
+                    AuditLog.id.in_([job_run_requests.request_id(job.id) for job, _ in owned]), AuditLog.github_id == owner,
+                    AuditLog.program_id == program_id, AuditLog.resource_type == "scan_job", AuditLog.action == "request_run",
+                )
+                if record_id == job_run_requests.request_id(job_id)
+            }
+            ordinary_installations = []
+            if any(job.id in requested and _ordinary_reviewable(job) for job, _ in owned):
+                ordinary_installations = _desktop_context_installations(db, owner, ApiKey.contact_ordinary_review_expires)
             for job, item in owned:
                 if job.id in requested:
-                    item["run_requested_at"] = requested[job.id].replace(tzinfo=timezone.utc).isoformat()
+                    item["run_request_id"], timestamp = requested[job.id]
+                    item["run_requested_at"] = timestamp.replace(tzinfo=timezone.utc).isoformat()
+                    if ordinary_installations and _ordinary_reviewable(job):
+                        item["ordinary_review_installations"] = ordinary_installations
                 elif job.status == "pending":
                     item["run_requested_at"] = None
         pending = [(job, item) for job, item in zip(jobs, serialized) if job.owner_github_id == owner
@@ -837,6 +848,122 @@ def list_jobs(
 
 
 _LOCAL_CONTEXT_UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
+
+
+def _ordinary_reviewable(job):
+    return (job.status == "pending" and job.started_at is None and not job.authorization_contract_required
+            and not job.managed_approval_id and _requestable_tool(job))
+
+
+@router.get("/engagements/{engagement_id}/jobs/{job_id}/ordinary-review/{binding}")
+def ordinary_run_review(
+    engagement_id: str,
+    job_id: str,
+    binding: str,
+    response: Response,
+    current_user: dict = Depends(require_full_scope),
+    db: Session = Depends(get_db),
+):
+    """Read the exact Ordinary request for local review without granting execution."""
+    control.no_store(response)
+    unavailable = HTTPException(404, "Run request unavailable", headers={"Cache-Control": "no-store"})
+    if (current_user.get("auth_method") != "local" or not _LOCAL_CONTEXT_UUID.fullmatch(job_id)
+            or not _LOCAL_CONTEXT_UUID.fullmatch(engagement_id) or not re.fullmatch(r"[0-9a-f]{64}", binding)):
+        raise unavailable
+    owner = current_user["github_id"]
+    contact = db.query(ApiKey.id).filter_by(
+        github_id=owner, scope="contact", installation_binding=binding, revoked_at=None, contact_operation=None,
+    ).filter(ApiKey.contact_ordinary_review_expires > control.now()).exists()
+    selected = (
+        db.query(ScanJob, AuditLog.timestamp)
+        .join(Engagement, Engagement.id == ScanJob.program_id)
+        .join(AuditLog, AuditLog.resource_id == ScanJob.id)
+        .filter(
+            ScanJob.id == job_id, ScanJob.program_id == engagement_id, ScanJob.owner_github_id == owner,
+            Engagement.owner_github_id == owner, contact,
+            *job_run_requests.exact_request(job_id, engagement_id, owner),
+        ).one_or_none()
+    )
+    if selected is None:
+        raise unavailable
+    job, requested = selected
+    if not _ordinary_reviewable(job):
+        raise unavailable
+    return {
+        "job_id": job_id, "engagement_id": engagement_id, "binding": binding,
+        "requested_at": requested.replace(tzinfo=timezone.utc).isoformat(),
+        "tool": job.tool_type, "target_source": job.target_source,
+    }
+
+
+def _ordinary_launch_filters(engagement_id, job_id, binding, requested_at, current_user):
+    unavailable = HTTPException(404, "Run request unavailable", headers={"Cache-Control": "no-store"})
+    if (current_user.get("scope") != "runner" or not _LOCAL_CONTEXT_UUID.fullmatch(job_id)
+            or not _LOCAL_CONTEXT_UUID.fullmatch(engagement_id) or not re.fullmatch(r"[0-9a-f]{64}", binding)
+            or len(requested_at) > 32):
+        raise unavailable
+    try:
+        timestamp = datetime.fromisoformat(requested_at)
+    except ValueError:
+        raise unavailable from None
+    if timestamp.tzinfo is None or timestamp.astimezone(timezone.utc).isoformat() != requested_at:
+        raise unavailable
+    owner = current_user["github_id"]
+    contact = exists().where(
+        ApiKey.github_id == owner, ApiKey.scope == "contact", ApiKey.installation_binding == binding,
+        ApiKey.revoked_at.is_(None), ApiKey.contact_operation.is_(None),
+        ApiKey.contact_ordinary_review_expires > control.now(),
+    )
+    requested = exists().where(
+        *job_run_requests.exact_request(job_id, engagement_id, owner),
+        AuditLog.timestamp == timestamp.replace(tzinfo=None),
+    )
+    owned_engagement = exists().where(Engagement.id == engagement_id, Engagement.owner_github_id == owner)
+    return (
+        ScanJob.id == job_id, ScanJob.program_id == engagement_id, ScanJob.owner_github_id == owner,
+        ScanJob.status == "pending", ScanJob.started_at.is_(None),
+        ScanJob.authorization_contract_required.is_(False), ScanJob.managed_approval_id.is_(None),
+        contact, requested, owned_engagement,
+    )
+
+
+@router.get("/engagements/{program_id}/jobs/{job_id}/ordinary-launch/{binding}")
+def ordinary_launch_preview(
+    program_id: str, job_id: str, binding: str, requested_at: str, response: Response,
+    current_user: dict = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    """Return only the selected job, without using the general queue's repair path."""
+    control.no_store(response)
+    filters = _ordinary_launch_filters(program_id, job_id, binding, requested_at, current_user)
+    job = db.query(ScanJob).filter(*filters).one_or_none()
+    if job is None or not _ordinary_reviewable(job):
+        raise HTTPException(404, "Run request unavailable", headers={"Cache-Control": "no-store"})
+    if job.depends_on and not db.query(ScanJob.id).filter_by(
+        id=job.depends_on, program_id=program_id, status="done",
+    ).scalar():
+        raise HTTPException(409, "Run request is waiting for its dependency", headers={"Cache-Control": "no-store"})
+    specs = {}
+    if job.tool_type == _VARDRGATE:
+        case_id = str((job.config or {}).get("test_case_id") or "")
+        case = db.query(AuthorizationTestCase).filter_by(id=case_id, program_id=program_id).one_or_none()
+        if case is None:
+            raise HTTPException(409, "Run request has no saved case", headers={"Cache-Control": "no-store"})
+        specs[job.id] = case.spec
+    return {"request_id": job_run_requests.request_id(job_id), "job": _serialize_with_spec(job, specs)}
+
+
+@router.post("/engagements/{program_id}/jobs/{job_id}/ordinary-launch/{binding}")
+def ordinary_launch_claim(
+    program_id: str, job_id: str, binding: str, requested_at: str, request: Request, response: Response,
+    current_user: dict = Depends(get_current_user), db: Session = Depends(get_db),
+    body: ordinary_recovery.SelectedRunClaim | None = None,
+):
+    filters = _ordinary_launch_filters(program_id, job_id, binding, requested_at, current_user)
+    if body is not None and body.origin != ordinary_claim_evidence.full_origin(request):
+        raise HTTPException(404, "Run request unavailable", headers={"Cache-Control": "no-store"})
+    selected_run = (binding, body.run_id) if body is not None else None
+    return _claim_job(job_id, request, body, current_user, db, response,
+                      authorize=_writable_engagement, exact_filters=filters, selected_run=selected_run)
 
 
 @router.get("/engagements/{engagement_id}/jobs/{job_id}/local-context/{binding}")
@@ -1064,10 +1191,12 @@ def update_job(
     if job.status == "running" and (body.status == "pending" or current_user.get("scope") == "runner"):
         provenance.require_claim_token(job, upload_token)
 
+    completed_at = datetime.now(timezone.utc) if body.status in ("done", "failed") else None
+    ordinary_claim_evidence.record_transition(db, job, body.status, upload_token, completed_at)
     job.status = body.status
     job.upload_token_hash = None
-    if body.status in ("done", "failed"):
-        job.completed_at = datetime.now(timezone.utc)
+    if completed_at is not None:
+        job.completed_at = completed_at
     if body.error_message is not None:
         job.error_message = body.error_message
 
@@ -1099,6 +1228,10 @@ def claim_job(
     db: Session = Depends(get_db),
     response: Response = None,
 ):
+    return _claim_job(job_id, request, body, current_user, db, response, authorize=_writable_engagement)
+
+
+def _claim_job(job_id, request, body, current_user, db, response, *, authorize, exact_filters=(), selected_run=None):
     """Atomically claim a pending job whose dependency, if any, is done in this
     engagement. An unmet dependency or non-pending status returns 409.
 
@@ -1124,8 +1257,11 @@ def claim_job(
         )
         .first()
     )
+    if exact_filters and (pending is None or not _ordinary_reviewable(pending)
+                          or db.query(ScanJob.id).filter(*exact_filters).scalar() is None):
+        raise HTTPException(404, "Run request unavailable", headers={"Cache-Control": "no-store"})
     if pending is not None:
-        _writable_engagement(pending, current_user, db)
+        authorize(pending, current_user, db)
         if pending.authorization_contract_required or pending.managed_approval_id:
             raise HTTPException(409, "managed authorization required; legacy claim refused")
     if pending is not None and pending.status == "pending":
@@ -1163,6 +1299,7 @@ def claim_job(
         ).correlate(ScanJob),
     )
     upload_token = secrets.token_urlsafe(32)
+    upload_token_hash = hashlib.sha256(upload_token.encode()).hexdigest()
     claimed = (
         db.query(ScanJob)
         .filter(
@@ -1170,6 +1307,7 @@ def claim_job(
             ScanJob.program_id.in_(accessible_engagement_ids(current_user["github_id"], db)),
             ScanJob.status == "pending",
             dependency_ready,
+            *exact_filters,
             ScanJob.authorization_contract_required.is_(False),
             ScanJob.managed_approval_id.is_(None),
             ~ScanJob.program_id.in_(db.query(Engagement.id).filter(Engagement.stop_work_at.is_not(None))),
@@ -1178,7 +1316,7 @@ def claim_job(
             {
                 ScanJob.status: "running", ScanJob.started_at: now,
                 ScanJob.case_snapshot: snapshot,
-                ScanJob.upload_token_hash: hashlib.sha256(upload_token.encode()).hexdigest(),
+                ScanJob.upload_token_hash: upload_token_hash,
             },
             synchronize_session=False,
         )
@@ -1203,8 +1341,18 @@ def claim_job(
     target_receipt = target_budget.charge(engagement, pending, snapshot, body)
     duration_receipt = duration_budget.allocate(engagement, body)
     execution = None
+    claim_evidence = None
+    ordinary_execution = None
     if body is not None:
         execution = control.issue(db, job_id, current_user, request, body, target_receipt, duration_receipt)
+        if selected_run is not None:
+            ordinary_execution = ordinary_recovery.bind_selected_run(
+                db, pending, current_user["github_id"], *selected_run,
+            )
+    elif pending is not None and pending.tool_type != _VARDRGATE and _ordinary_reviewable(pending):
+        claim_evidence = ordinary_claim_evidence.record(
+            db, pending, current_user["github_id"], request, now, upload_token_hash,
+        )
     if response is not None:
         control.no_store(response)
     db.commit()
@@ -1221,11 +1369,51 @@ def claim_job(
     if job.case_snapshot is not None:
         data["config"] = {**data["config"], "test_case": job.case_snapshot}
     return {**data, "warnings": warnings, "upload_token": upload_token,
-            **({"execution_control": execution} if execution else {})}
+            **({"execution_control": execution} if execution else {}),
+            **({"ordinary_execution": ordinary_execution} if ordinary_execution else {}),
+            **({"ordinary_claim_evidence": claim_evidence} if claim_evidence else {})}
+
+
+def _retained_failed_stop(db: Session, job: ScanJob, execution: JobExecution, contract: ManagedContract):
+    if (
+        job.tool_type != _VARDRGATE or job.status != "failed" or job.completed_at is None
+        or execution.state != "failed" or execution.capacity_reserved is not False
+        or contract.consumed is not True or type(contract.fence) is not int or contract.fence < 1
+    ):
+        return None
+
+    stop = (
+        db.query(ManagedStop)
+        .filter_by(contract_id=contract.id, job_id=job.id, attempt_id=contract.attempt_id,
+                   fence=contract.fence, outcome="failed", finished_at=job.completed_at)
+        .filter(~exists().where(ManagedResult.contract_id == contract.id))
+        .one_or_none()
+    )
+    if stop is None or stop.cause not in FAIL_CAUSES | {"observed_exit"}:
+        return None
+    try:
+        if stop.contract_sha256 != managed_digest(contract.envelope):
+            return None
+    except WireRefused:
+        return None
+    binding = {
+        **control.binding(execution),
+        "contract_id": contract.id,
+        "attempt_id": contract.attempt_id,
+        "fence": contract.fence,
+        "contract_sha256": stop.contract_sha256,
+    }
+    if stop.receipt_sha256 != stop_hash(binding, stop.outcome, stop.cause):
+        return None
+    return {
+        "job_id": job.id, "engagement_id": job.program_id, "attempt_id": stop.attempt_id,
+        "outcome": stop.outcome, "termination_confirmed": True,
+    }
 
 
 @router.get("/jobs/{job_id}/execution")
-def execution_status(job_id: str, current_user: dict = Depends(get_current_user), db: Session = Depends(get_db), response: Response = None):
+def execution_status(job_id: str, request: Request, current_user: dict = Depends(get_current_user),
+                     db: Session = Depends(get_db), response: Response = None):
     control.no_store(response)
     job = db.query(ScanJob).filter(ScanJob.id == job_id,
         ScanJob.program_id.in_(accessible_engagement_ids(current_user["github_id"], db))).first()
@@ -1233,15 +1421,22 @@ def execution_status(job_id: str, current_user: dict = Depends(get_current_user)
         raise HTTPException(404)
     execution = db.query(JobExecution).filter_by(job_id=job_id).first()
     if not execution:
-        raise HTTPException(404)
+        ordinary_claim = ordinary_claim_evidence.observe(db, job, current_user)
+        if ordinary_claim is None:
+            raise HTTPException(404)
+        return ordinary_claim
     state = control.observed_state(execution)
     receipt = {**control.binding(execution), "state": state, "status": job.status,
                "termination_confirmed": execution.state == "cancelled"}
+    ordinary = ordinary_recovery.observe(db, job, execution, current_user, request)
+    if ordinary is not None:
+        receipt.update(ordinary)
     if (job.authorization_contract_required and job.managed_approval_id
             and current_user.get("scope") == "full" and current_user["github_id"] == execution.owner):
         # Read the retained claim, including after enrollment revocation. This
         # identifier can correlate evidence but cannot authorize another attempt.
-        attempt_id = (db.query(ManagedContract.attempt_id)
+        contract = (db.query(ManagedContract)
+            .options(load_only(ManagedContract.attempt_id, ManagedContract.consumed, ManagedContract.fence))
             .join(ManagedApproval, ManagedApproval.id == ManagedContract.approval_record_id)
             .join(ManagedEnrollment, ManagedEnrollment.id == ManagedApproval.enrollment_id)
             .filter(ManagedContract.job_id == job.id, ManagedApproval.id == job.managed_approval_id,
@@ -1249,9 +1444,12 @@ def execution_status(job_id: str, current_user: dict = Depends(get_current_user)
                     ManagedApproval.owner == execution.owner, ManagedEnrollment.owner == execution.owner,
                     ManagedEnrollment.runner_id == execution.runner_id, ManagedEnrollment.origin == execution.origin,
                     ManagedEnrollment.principal_hash == execution.principal_hash)
-            .scalar())
-        if attempt_id and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", attempt_id):
-            receipt["managed_attempt_id"] = attempt_id
+            .one_or_none())
+        if contract and re.fullmatch(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", contract.attempt_id):
+            receipt["managed_attempt_id"] = contract.attempt_id
+            stop = _retained_failed_stop(db, job, execution, contract)
+            if stop is not None:
+                receipt["managed_stop"] = stop
             installations = _active_contact_bindings(db, execution.owner)
             if installations:
                 receipt["journal_recovery"] = {
@@ -1260,6 +1458,21 @@ def execution_status(job_id: str, current_user: dict = Depends(get_current_user)
                                                          "principal_sha256": execution.principal_hash}),
                 }
     return receipt
+
+
+@router.post("/jobs/{job_id}/ordinary-recovery")
+def associate_ordinary_recovery(
+    job_id: str,
+    body: ordinary_recovery.RecoveryRequest,
+    request: Request,
+    response: Response,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    control.no_store(response)
+    execution = control.owned(db, job_id, current_user, request, body)
+    job = db.query(ScanJob).filter_by(id=job_id).one()
+    return ordinary_recovery.associate(db, job, execution, body, request.headers.getlist("X-Vardr-Ordinary-Request"))
 
 
 @router.post("/jobs/{job_id}/control")
@@ -1291,10 +1504,12 @@ def finish_execution(job_id: str, body: control.FinishControl, request: Request,
     _writable_engagement(job, current_user, db)
     if job.authorization_contract_required or job.managed_approval_id:
         raise HTTPException(409, "managed finalization unsupported by legacy adapter")
+    stop = ordinary_recovery.finish_stop(db, job, execution, body)
+    acknowledgement = {"state": body.outcome, **({"stop": stop} if stop is not None else {})}
     if execution.state in control.TERMINAL_STATES:
         if execution.state != body.outcome:
             raise HTTPException(409, "execution already finalized")
-        return {"state": execution.state}
+        return acknowledgement
     if body.outcome == "completed" and (execution.state != "active" or execution.expires_at <= control.now()
                                         or job.engagement.stop_work_at is not None):
         execution.state = "cancel_requested"
@@ -1308,7 +1523,7 @@ def finish_execution(job_id: str, body: control.FinishControl, request: Request,
         job.completed_at = datetime.now(timezone.utc)
         job.error_message = "" if body.outcome == "completed" else body.outcome
     db.commit()
-    return {"state": execution.state}
+    return acknowledgement
 
 
 def serialize_event(e: JobEvent) -> dict:

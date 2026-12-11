@@ -11,11 +11,15 @@ from models import JobResultLink, ScanJob
 _IMPORT_TOOLS = {"httpx": {"httpx", "subfinder", "dnsx"}}
 
 
-def require_claim_token(job: ScanJob, token: str | None) -> None:
+def claim_token_matches(job: ScanJob, token: str | None) -> bool:
     expected = job.upload_token_hash
-    if not expected or not token or len(token) > 100 or not hmac.compare_digest(
+    return bool(expected and token and len(token) <= 100 and hmac.compare_digest(
         expected, hashlib.sha256(token.encode()).hexdigest()
-    ):
+    ))
+
+
+def require_claim_token(job: ScanJob, token: str | None) -> None:
+    if not claim_token_matches(job, token):
         raise HTTPException(
             status_code=403,
             detail={"reason": "job_claim_token_required", "message": "Valid job claim token required"},
