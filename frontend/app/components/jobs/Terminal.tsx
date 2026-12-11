@@ -4,17 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { JobEvent, ScanJobUI, LogLine } from "../../types";
 import { SessionExpiredError, useAppContext } from "../../context/AppContext";
 import { TOOLS, fmtClock, fmtDur } from "./mockData";
-import { browserOffline, localContextIsCurrent, readClientClock, type ClientClock } from "../../lib/localContext";
-
-const APPROVAL_STATUS = {
-  registered: "Map has a signed approval registered for this job.",
-  revoked: "The signed approval for this job was revoked.",
-  expired: "The signed approval window for this job has expired.",
-  upcoming: "The signed approval window for this job has not opened.",
-  issued: "Map already issued an execution contract for this job.",
-  consumed: "The execution contract for this job has already been consumed.",
-  unavailable: "Map could not verify the linked approval for this job.",
-};
+import { browserOffline, localContextInstallations, localContextIsCurrent, readClientClock, type ClientClock, type LocalContextInstallation } from "../../lib/localContext";
+import ManagedApprovalStages from "./ManagedApprovalStages";
 
 const LINE_COLOR: Record<string, string> = {
   sys:  "#7f849c",
@@ -48,13 +39,26 @@ function eventToLogLine(e: JobEvent): LogLine {
   }
 }
 
-function LogLineRow({ line }: { line: LogLine }) {
+type TerminalLogLine = LogLine & { createdAt?: string | null };
+
+function LogLineRow({ line }: { line: TerminalLogLine }) {
+  const createdAt = line.createdAt;
+  // Map stores job event times in UTC and may omit the offset when serializing them.
+  const eventTime = createdAt
+    ? new Date(/(?:Z|[+-]\d{2}:\d{2})$/i.test(createdAt) ? createdAt : `${createdAt}Z`)
+    : null;
+  const timestamp = eventTime && Number.isFinite(eventTime.getTime()) ? eventTime.toISOString() : null;
   const color = line.kind === "hit"
     ? (SEV_COLOR[line.sev ?? ""] || "#fab387")
     : LINE_COLOR[line.kind] || "var(--color-muted)";
   const prefix = PREFIX[line.kind] || "·";
   return (
     <div className="flex gap-2 leading-relaxed">
+      {timestamp && (
+        <time className="shrink-0 font-mono text-xs text-muted" dateTime={timestamp}>
+          {timestamp.slice(0, 19).replace("T", " ")} UTC
+        </time>
+      )}
       <span className="select-none" style={{ color }}>{prefix}</span>
       <span style={{ color, whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{line.text}</span>
     </div>
@@ -92,75 +96,266 @@ function CopyJobId({ jobId }: { jobId: string }) {
   );
 }
 
-function ExecutionStatus({ jobId }: { jobId: string }) {
+const EXECUTION_REFRESH_MS = 3000;
+const EXECUTION_TIMEOUT_MS = 5000;
+const UNCONFIRMED = "Execution outcome uncertain. Runner termination is unconfirmed.";
+const EXECUTION_STATUS = {
+  active: "Runner holds an active execution lease.",
+  cancel_requested: "Stop requested. Awaiting Runner confirmation.",
+  cancelled: "Runner confirmed termination.",
+  uncertain: UNCONFIRMED,
+  completed: "Runner reported completion.",
+  failed: "Runner reported failure.",
+} as const;
+
+type ExecutionState = keyof typeof EXECUTION_STATUS;
+type ExecutionObservation = {
+  state: ExecutionState;
+  checkedAt: string;
+  attemptId: string | null;
+  installations: string[];
+  ordinary: LocalContextInstallation | null;
+  queueClaim: { requestId: string; runId: string } | null;
+  ordinaryStopConfirmed: boolean;
+  failedStopConfirmed: boolean;
+  terminal: boolean;
+};
+type ExecutionView = {
+  observation: ExecutionObservation | null;
+  fault: { text: string; uncertain: boolean } | null;
+};
+type OrdinaryExecution = {
+  binding: string;
+  run_id: string;
+  association_sha256: string;
+};
+
+function ExecutionStatus({ jobId, engagementId, requestId, ordinaryFullRequest, statusClock }: {
+  jobId: string; engagementId: string; requestId?: string; ordinaryFullRequest: boolean; statusClock: ClientClock;
+}) {
   const { authFetch } = useAppContext();
   const [checking, setChecking] = useState(false);
-  const [observation, setObservation] = useState<{ text: string; checkedAt: string; attemptId: string | null; installations: string[]; held: boolean } | null>(null);
+  const [{ observation, fault }, setView] = useState<ExecutionView>({ observation: null, fault: null });
+  const pending = useRef<AbortController | null>(null);
+  const originalExecution = useRef<OrdinaryExecution | null>(null);
+  const checked = useRef(false);
 
-  async function check() {
+  const reportFault = useCallback((text: string, uncertain = false) => {
+    setView(previous => ({
+      observation: uncertain && previous.observation?.terminal ? previous.observation : null,
+      fault: { text, uncertain },
+    }));
+  }, []);
+
+  const cancelCheck = useCallback(() => {
+    const request = pending.current;
+    pending.current = null;
+    request?.abort();
+  }, []);
+
+  useEffect(() => {
+    function offline() {
+      cancelCheck();
+      setChecking(false);
+      reportFault("Browser connection lost.", true);
+    }
+    window.addEventListener("offline", offline);
+    return () => {
+      window.removeEventListener("offline", offline);
+      cancelCheck();
+    };
+  }, [cancelCheck, reportFault]);
+
+  const check = useCallback(async () => {
+    if (pending.current) return;
+    checked.current = true;
+    if (browserOffline()) {
+      reportFault("Browser connection unavailable.", true);
+      return;
+    }
+    const request = new AbortController();
+    pending.current = request;
     setChecking(true);
-    setObservation(null);
-    let text = "Execution status unavailable.";
-    let attemptId: string | null = null;
-    let installations: string[] = [];
-    let held = false;
+    const started = readClientClock();
+    const timeout = setTimeout(() => {
+      if (pending.current !== request) return;
+      cancelCheck();
+      setChecking(false);
+      reportFault("Map did not confirm execution status before the check timed out.", true);
+    }, EXECUTION_TIMEOUT_MS);
+    request.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
+
     try {
-      const res = await authFetch(`/jobs/${jobId}/execution`, { cache: "no-store" });
-      if (res.ok) {
-        text = "Execution status unavailable. Map returned an invalid receipt.";
-        const receipt = await res.json();
-        if (receipt?.job_id === jobId && typeof receipt.termination_confirmed === "boolean"
-            && receipt.termination_confirmed === (receipt.state === "cancelled")) {
-          switch (receipt.state) {
-            case "active": text = "Runner holds an active execution lease."; break;
-            case "cancel_requested": text = "Stop requested. Awaiting Runner confirmation."; break;
-            case "cancelled": text = "Runner confirmed termination."; break;
-            case "uncertain": text = "Execution outcome uncertain."; break;
-            case "completed": text = "Runner reported completion."; break;
-            case "failed": text = "Runner reported failure."; break;
-            default: throw new Error("Unrecognized execution receipt");
-          }
-          if (typeof receipt.managed_attempt_id === "string"
-              && RECEIPT_UUID.test(receipt.managed_attempt_id)) {
-            attemptId = receipt.managed_attempt_id;
-            if (process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full" && RECEIPT_UUID.test(jobId)
-                && Array.isArray(receipt.journal_recovery?.installations)) {
-              installations = receipt.journal_recovery.installations.filter(
-                (binding: unknown) => typeof binding === "string" && /^[0-9a-f]{64}$/.test(binding));
-              held = !["failed", "completed", "cancelled"].includes(receipt.state);
-            }
+      const res = await authFetch(`/jobs/${jobId}/execution`, { cache: "no-store", signal: request.signal });
+      if (pending.current !== request) return;
+      if (!res.ok) {
+        if (res.status === 403) reportFault("Access to the execution receipt was denied.");
+        else if (res.status === 404) reportFault("No execution receipt available for this job.");
+        else reportFault(`Map could not provide the execution receipt (HTTP ${res.status}).`, res.status >= 500);
+        return;
+      }
+      const receipt = await res.json();
+      if (pending.current !== request) return;
+      if (receipt?.job_id !== jobId || typeof receipt.state !== "string" || !Object.hasOwn(EXECUTION_STATUS, receipt.state)
+          || receipt.termination_confirmed !== (receipt.state === "cancelled")) {
+        reportFault("Execution status unavailable. Map returned an invalid receipt.");
+        return;
+      }
+      const state = receipt.state as ExecutionState;
+      const terminal = state === "failed" || state === "completed" || state === "cancelled";
+      const full = process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full";
+      const attemptId = typeof receipt.managed_attempt_id === "string" && RECEIPT_UUID.test(receipt.managed_attempt_id)
+        ? receipt.managed_attempt_id : null;
+      const execution = receipt.ordinary_execution;
+      const stop = receipt.stop;
+      const original = originalExecution.current;
+      if ((execution !== undefined || stop !== undefined || original !== null)
+          && (!ordinaryFullRequest || attemptId || receipt.ordinary_claim_observed === true
+            || !requestId || !RECEIPT_UUID.test(requestId) || execution?.request_id !== requestId
+            || execution.job_id !== jobId || execution.engagement_id !== engagementId
+            || typeof execution.binding !== "string" || !/^[0-9a-f]{64}$/.test(execution.binding)
+            || typeof execution.run_id !== "string" || !/^[0-9a-f]{32}$/.test(execution.run_id)
+            || typeof execution.association_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(execution.association_sha256)
+            || (original !== null && (execution.binding !== original.binding || execution.run_id !== original.run_id
+              || execution.association_sha256 !== original.association_sha256)))) {
+        reportFault("Map returned a different Ordinary execution receipt.", true);
+        return;
+      }
+      const ordinaryStopConfirmed = execution !== undefined && stop?.run_id === execution.run_id
+        && stop.association_sha256 === execution.association_sha256
+        && stop.outcome === state && (state === "cancelled" || state === "failed")
+        && typeof stop.reason === "string" && stop.reason.length > 0 && stop.reason.length <= 128;
+      if ((ordinaryFullRequest && state === "cancelled" && !ordinaryStopConfirmed)
+          || (stop !== undefined && !ordinaryStopConfirmed)) {
+        reportFault("Map did not provide a matching Ordinary Stop receipt.", true);
+        return;
+      }
+      if (execution !== undefined) {
+        originalExecution.current = execution;
+      }
+      let queueClaim: ExecutionObservation["queueClaim"] = null;
+      const verification = receipt.ordinary_evidence_verification;
+      if ((receipt.ordinary_claim_observed === true && verification !== "local-journal-v1")
+          || (verification !== undefined && receipt.ordinary_claim_observed !== true)) {
+        reportFault("Execution status unavailable. Map returned an invalid queue claim receipt.");
+        return;
+      }
+      if (receipt.ordinary_claim_observed === true) {
+        if (attemptId || !["uncertain", "failed", "completed"].includes(state)
+            || !requestId || receipt.ordinary_request_id !== requestId || !RECEIPT_UUID.test(requestId)
+            || typeof receipt.ordinary_run_id !== "string" || !/^[0-9a-f]{32}$/.test(receipt.ordinary_run_id)) {
+          reportFault("Execution status unavailable. Map returned an invalid queue claim receipt.");
+          return;
+        }
+        queueClaim = { requestId: receipt.ordinary_request_id, runId: receipt.ordinary_run_id };
+      } else if (execution !== undefined) {
+        queueClaim = { requestId: execution.request_id, runId: execution.run_id };
+      }
+      let installations: string[] = [];
+      let ordinary: LocalContextInstallation | null = null;
+      if (full && RECEIPT_UUID.test(jobId)) {
+        const recovery = receipt.journal_recovery;
+        if (attemptId && recovery?.engagement_id === engagementId
+            && typeof recovery.association_sha256 === "string" && /^[0-9a-f]{64}$/.test(recovery.association_sha256)
+            && Array.isArray(recovery.installations)) {
+          installations = recovery.installations.filter(
+            (binding: unknown) => typeof binding === "string" && /^[0-9a-f]{64}$/.test(binding));
+        } else if (!attemptId && terminal && RECEIPT_UUID.test(engagementId)) {
+          const association = receipt.ordinary_journal_recovery;
+          if (association?.job_id === jobId && association.engagement_id === engagementId
+              && (receipt.ordinary_request_id === undefined || (requestId && receipt.ordinary_request_id === requestId))
+              && (!queueClaim || association.run_id === queueClaim.runId)
+              && (execution === undefined || (association.binding === execution.binding
+                && association.association_sha256 === execution.association_sha256))
+              && typeof association.run_id === "string" && /^[0-9a-f]{32}$/.test(association.run_id)
+              && typeof association.association_sha256 === "string" && /^[0-9a-f]{64}$/.test(association.association_sha256)) {
+            ordinary = localContextInstallations([association], started)[0] ?? null;
           }
         }
-      } else if (res.status === 403) {
-        text = "Access to the execution receipt was denied.";
-      } else if (res.status === 404) {
-        text = "No execution receipt available for this job.";
-      } else {
-        text = `Map could not provide the execution receipt (HTTP ${res.status}).`;
       }
+      const managedStop = receipt.managed_stop;
+      const failedStopConfirmed = state === "failed" && attemptId !== null
+        && managedStop?.outcome === "failed" && managedStop.termination_confirmed === true
+        && managedStop.job_id === jobId && managedStop.engagement_id === engagementId && managedStop.attempt_id === attemptId;
+      setView({
+        observation: { state, checkedAt: new Date().toLocaleString(), attemptId, installations, ordinary, queueClaim,
+                       ordinaryStopConfirmed, failedStopConfirmed: failedStopConfirmed || (state === "failed" && ordinaryStopConfirmed),
+                       terminal },
+        fault: null,
+      });
     } catch (error) {
-      if (error instanceof SessionExpiredError) {
-        text = "Sign in again to check execution status.";
-      } else if (error instanceof TypeError) {
-        text = "Could not reach Map to check execution status.";
+      if (pending.current !== request) return;
+      if (error instanceof SessionExpiredError) reportFault("Sign in again to check execution status.");
+      else if (error instanceof TypeError) reportFault("Could not reach Map to check execution status.", true);
+      else reportFault("Execution status unavailable.");
+    } finally {
+      clearTimeout(timeout);
+      if (pending.current === request) {
+        pending.current = null;
+        setChecking(false);
       }
     }
-    setObservation({ text, attemptId, installations, held, checkedAt: new Date().toLocaleString() });
-    setChecking(false);
-  }
+  }, [authFetch, cancelCheck, engagementId, jobId, ordinaryFullRequest, requestId, reportFault]);
+
+  useEffect(() => {
+    if (!ordinaryFullRequest) return;
+    function online() {
+      if (checked.current) void check();
+    }
+    window.addEventListener("online", online);
+    return () => window.removeEventListener("online", online);
+  }, [check, ordinaryFullRequest]);
+
+  useEffect(() => {
+    if (observation?.terminal || browserOffline()) return;
+    if (observation?.state === "uncertain" || !observation) {
+      // A Runner-to-Map outage can resolve while the browser stays online.
+      if (!originalExecution.current || (!observation && !fault?.uncertain)) return;
+    }
+    const next = setTimeout(() => void check(), EXECUTION_REFRESH_MS);
+    return () => clearTimeout(next);
+  }, [check, fault, observation]);
+
+  const online = !browserOffline() && !fault;
+  const ordinary = observation?.ordinary;
+  const canRecover = ordinary && online && localContextIsCurrent(ordinary, statusClock);
 
   return (
     <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs text-muted">
-      <button className="underline" disabled={checking} onClick={check}>
+      <button className="underline" disabled={checking} onClick={() => void check()}>
         {checking ? "Checking execution status…" : "Check execution status"}
       </button>
-      {observation && <p role="status">{observation.text} Checked {observation.checkedAt}.
-        {observation.attemptId && <span className="block break-all">Managed attempt <code>{observation.attemptId}</code></span>}
+      {(observation || fault) && <p role="status">
+        {observation && <>{observation.state === "cancelled" && observation.ordinaryStopConfirmed
+          ? "Stopped. Runner confirmed termination of the original run."
+          : EXECUTION_STATUS[observation.state]} Checked {observation.checkedAt}.
+          {observation.failedStopConfirmed && <span className="block">Termination confirmed.</span>}
+          {observation.queueClaim && <span className="block break-all">
+            Jobs request <code>{observation.queueClaim.requestId}</code>
+            <span className="block">Reported run <code>{observation.queueClaim.runId}</code></span>
+          </span>}
+          {observation.attemptId && <span className="block break-all">Managed attempt <code>{observation.attemptId}</code></span>}
+        </>}
+        {fault && <span className="block">
+          {fault.uncertain && !observation && `${UNCONFIRMED} `}{fault.text}
+        </span>}
       </p>}
-      {observation && observation.installations.length > 0 && <>
-        {observation.held && <p>Map has no terminal receipt. Local evidence stays held until Runner records a terminal outcome.</p>}
+      {observation && online && process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full"
+        && observation.installations.length === 0 && !canRecover && (
+        <p>Local evidence recovery is unavailable. Map has no recovery binding for this attempt.</p>
+      )}
+      {canRecover && <a className="block underline"
+        href={`vardrsec-contact-${ordinary.binding}:ordinary-recover/${engagementId}/${jobId}`}
+        onClick={event => {
+          if (browserOffline() || !localContextIsCurrent(ordinary, readClientClock())) event.preventDefault();
+        }}>
+        {observation?.queueClaim ? "Check original evidence" : "Recover evidence"} on installation {ordinary.binding.slice(0, 12)}
+      </a>}
+      {observation && online && observation.installations.length > 0 && <>
+        {!observation.terminal && <p>Map has no terminal receipt. Local evidence stays held until Runner records a terminal outcome.</p>}
         {observation.installations.map(binding => <a key={binding} className="block underline"
-          href={`vardrsec-contact-${binding}:recover/${jobId}/${observation.attemptId}`}>
+          href={`vardrsec-contact-${binding}:recover/${jobId}/${observation.attemptId}`}
+          onClick={event => { if (browserOffline()) event.preventDefault(); }}>
           Check local evidence on installation {binding.slice(0, 12)}
         </a>)}
       </>}
@@ -229,8 +424,8 @@ export default function Terminal({
 
   // Only use cached events when they belong to the currently selected job
   const events = eventsCache?.jobId === jobId ? eventsCache.events : [];
-  const lines: LogLine[] = events.length > 0
-    ? events.map(eventToLogLine)
+  const lines: TerminalLogLine[] = events.length > 0
+    ? events.map(event => ({ ...eventToLogLine(event), createdAt: event.created_at }))
     : (job?.log ?? []);
 
   useEffect(() => {
@@ -255,9 +450,12 @@ export default function Terminal({
   const localReview = job.localReview;
   const reviewInstallations = localReview?.installations.filter(
     binding => typeof binding === "string" && /^[0-9a-f]{64}$/.test(binding)) ?? [];
-  const contextInstallations = !browserOffline() && job.localContext?.engagementId === engagementId
-    && RECEIPT_UUID.test(job.id) && RECEIPT_UUID.test(engagementId)
+  const canOpenLocalLink = !browserOffline() && RECEIPT_UUID.test(job.id) && RECEIPT_UUID.test(engagementId);
+  const contextInstallations = canOpenLocalLink && job.localContext?.engagementId === engagementId
     ? job.localContext.installations.filter(installation => localContextIsCurrent(installation, statusClock))
+    : [];
+  const ordinaryInstallations = canOpenLocalLink && job.ordinaryReview?.engagementId === engagementId
+    ? job.ordinaryReview.installations.filter(installation => localContextIsCurrent(installation, statusClock))
     : [];
   const isFull = process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full";
   const isManagedGate = isFull && job.tool === "vardrgate_api_test" && job.requiresManagedAuthorization;
@@ -301,23 +499,19 @@ export default function Terminal({
           )}
         </div>
       )}
-      {isManagedGate && job.status === "pending" && localReview && !job.managedApproval
-        && RECEIPT_UUID.test(job.id) && RECEIPT_UUID.test(localReview.engagementId) && (
-        <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
-          <p>No signed approval is registered for this job. The local owner must review the unsigned job on the installation before signing an approval.</p>
-          {localReview.disabled && <p>Managed review is disabled on this Map installation.</p>}
-          {!localReview.disabled && reviewInstallations.length === 0 && <p>No active installation contact is recorded for this account.</p>}
-          {!localReview.disabled && reviewInstallations.map(binding => <a key={binding} className="block underline"
-              href={`vardrsec-contact-${binding}:review/${localReview.engagementId}/${job.id}`}>
-              Open unsigned review on installation {binding.slice(0, 12)}
-            </a>)}
-        </div>
-      )}
-      {isManagedGate && job.status === "pending" && job.managedApproval && (
-        <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
-          <p>{APPROVAL_STATUS[job.managedApproval.state] ?? APPROVAL_STATUS.unavailable}</p>
-          <p>Checked {new Date(job.managedApproval.observed_at).toLocaleString()}.</p>
-          {contextInstallations.map(installation => (
+      {isManagedGate && job.status === "pending" && (
+        <ManagedApprovalStages
+          approval={job.managedApproval}
+          unsignedReview={localReview && !job.managedApproval && RECEIPT_UUID.test(job.id)
+            && localReview.engagementId === engagementId && RECEIPT_UUID.test(engagementId) ? <>
+              {localReview.disabled && <p>Managed review is disabled on this Map installation.</p>}
+              {!localReview.disabled && reviewInstallations.length === 0 && <p>No active installation contact is recorded for this account.</p>}
+              {!localReview.disabled && reviewInstallations.map(binding => <a key={binding} className="block underline"
+                  href={`vardrsec-contact-${binding}:review/${engagementId}/${job.id}`}>
+                  Open unsigned review on installation {binding.slice(0, 12)}
+                </a>)}
+            </> : undefined}
+          approvalCheck={contextInstallations.map(installation => (
             <a key={installation.binding} className="block underline"
                href={`vardrsec-contact-${installation.binding}:context/${engagementId}/${job.id}`}
                onClick={event => {
@@ -326,10 +520,7 @@ export default function Terminal({
               Check local job status on installation {installation.binding.slice(0, 12)}
             </a>
           ))}
-          {job.managedApproval.state === "registered" && (
-            <p>Use this job ID in the local owner workflow on the installation. Launch still requires current local authorization and successful worker checks.</p>
-          )}
-        </div>
+        />
       )}
       {isFull && job.runRequestedAt !== undefined && (
         <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
@@ -340,9 +531,20 @@ export default function Terminal({
               </button>
             )}
           <span>Map records this request for audit. Approval and launch take place on the installation.</span>
+          {!job.requiresManagedAuthorization && job.status === "pending" && job.runRequestedAt && ordinaryInstallations.map(installation => (
+            <a key={installation.binding} className="block underline"
+               href={`vardrsec-contact-${installation.binding}:ordinary-review/${engagementId}/${job.id}`}
+               onClick={event => {
+                 if (browserOffline() || !localContextIsCurrent(installation, readClientClock())) event.preventDefault();
+               }}>
+              Review run request on installation {installation.binding.slice(0, 12)}
+            </a>
+          ))}
         </div>
       )}
-      <ExecutionStatus key={job.id} jobId={job.id} />
+      <ExecutionStatus key={`${engagementId}/${job.id}/${job.runRequestId ?? ""}`} jobId={job.id}
+        engagementId={engagementId} requestId={job.runRequestId} statusClock={statusClock}
+        ordinaryFullRequest={isFull && !isManagedGate && Boolean(job.runRequestId)} />
 
       {/* progress strip */}
       <div className="flex items-center gap-3 border-b border-[#2e2e2e] bg-[#161616] px-4 py-2">

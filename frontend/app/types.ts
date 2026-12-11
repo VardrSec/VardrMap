@@ -242,8 +242,10 @@ export type ManagedApprovalObservation = {
 export type ScanJob = {
   managed_approval?: ManagedApprovalObservation;
   run_requested_at?: string | null;
+  run_request_id?: string;
   local_review_installations?: string[];
   local_context_installations?: { binding: string; observed_at: string; expires_at: string }[];
+  ordinary_review_installations?: ScanJob["local_context_installations"];
   managed_review_disabled?: boolean;
   authorization_contract_required?: boolean;
   id: string; program_id: string; tool_type: string; target_source: string;
@@ -283,9 +285,11 @@ export type ToolDef = {
 export type ScanJobUI = {
   localReview?: { engagementId: string; installations: string[]; disabled: boolean };
   localContext?: { engagementId: string; installations: LocalContextInstallation[] };
+  ordinaryReview?: ScanJobUI["localContext"];
   requiresManagedAuthorization?: boolean;
   managedApproval?: ManagedApprovalObservation;
   runRequestedAt?: string | null;
+  runRequestId?: string;
   id: string;
   tool: string;
   source: string;
@@ -309,7 +313,7 @@ export type JobEvent = {
   job_id: string;
   kind: string;
   text: string;
-  created_at: string;
+  created_at: string | null;
 };
 
 export type RunnerInfo = {

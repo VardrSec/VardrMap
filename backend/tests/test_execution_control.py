@@ -342,3 +342,91 @@ def test_read_retained_managed_attempt(client, program_id, auth_headers, other_h
         assert "journal_recovery" not in client.get(url, headers=auth_headers).json()
         db.refresh(contract)
         assert contract.consumed and approval.issued == 1 and execution.state == ordinary["state"]
+
+
+def test_managed_failed_stop_requires_exact_retained_proof(
+    client, program_id, auth_headers, other_headers, runner_headers,
+):
+    from managed_stops import stop_hash
+    from managed_wire import digest
+    from models import ManagedStop
+
+    job_id, _ = claimed(client, program_id, auth_headers, runner_headers)
+    url = f"/jobs/{job_id}/execution"
+    with _SessionLocal() as db:
+        job = db.get(ScanJob, job_id)
+        execution = db.get(JobExecution, job_id)
+        job.tool_type = "vardrgate_api_test"
+        job.status = "failed"
+        job.completed_at = now()
+        execution.state = "failed"
+        execution.capacity_reserved = False
+        enrollment = ManagedEnrollment(
+            id=str(uuid.uuid4()), api_key_id="retired", owner=execution.owner, runner_id=execution.runner_id,
+            origin=execution.origin, principal_hash=execution.principal_hash, revision=1, revoked=True,
+        )
+        approval = ManagedApproval(
+            id=str(uuid.uuid4()), issuer="fixture", approval_id=str(uuid.uuid4()), job_id=job_id,
+            engagement_id=program_id, enrollment_id=enrollment.id, authorization_id="retired",
+            revision=1, owner=execution.owner, envelope={}, plan={}, context={}, authority_snapshot={},
+            issued=1, revoked=True,
+        )
+        contract = ManagedContract(
+            id=str(uuid.uuid4()), approval_record_id=approval.id, job_id=job_id,
+            ordinal=1, attempt_id=str(uuid.uuid4()), fence=1, consumed=True, envelope={},
+        )
+        job.authorization_contract_required = True
+        job.managed_approval_id = approval.id
+        db.add_all([enrollment, approval, contract])
+        db.commit()
+
+        unconfirmed = client.get(url, headers=auth_headers).json()
+        assert unconfirmed["state"] == "failed" and unconfirmed["termination_confirmed"] is False
+        assert "managed_stop" not in unconfirmed
+
+        binding = {
+            "job_id": job_id, "runner_id": execution.runner_id, "origin": execution.origin,
+            "contract_id": contract.id, "attempt_id": contract.attempt_id, "fence": contract.fence,
+            "contract_sha256": digest(contract.envelope),
+        }
+        stop = ManagedStop(
+            contract_id=binding["contract_id"], job_id=job_id, attempt_id=binding["attempt_id"],
+            fence=binding["fence"], contract_sha256=binding["contract_sha256"],
+            outcome="failed", cause="tool_timeout", finished_at=job.completed_at,
+            receipt_sha256=stop_hash(binding, "failed", "tool_timeout"),
+        )
+        db.add(stop)
+        db.commit()
+
+        result = client.get(url, headers=auth_headers)
+        assert result.headers["cache-control"] == "no-store"
+        assert result.json() == {
+            **unconfirmed,
+            "managed_stop": {"job_id": job_id, "engagement_id": program_id, "attempt_id": contract.attempt_id,
+                             "outcome": "failed", "termination_confirmed": True},
+        }
+        assert "managed_stop" not in client.get(url, headers=runner_headers).json()
+        assert client.get(url, headers=other_headers).status_code == 404
+        db.add(EngagementMember(program_id=program_id, owner_github_id=execution.owner,
+                                member_github_id="gh_user2"))
+        db.commit()
+        assert "managed_stop" not in client.get(url, headers=other_headers).json()
+
+        for record, field, value in (
+            (stop, "contract_id", "foreign"), (stop, "job_id", "foreign"),
+            (stop, "attempt_id", "foreign"), (stop, "fence", 2),
+            (stop, "contract_sha256", "f" * 64), (stop, "receipt_sha256", "f" * 64),
+            (stop, "finished_at", job.completed_at - timedelta(seconds=1)),
+            (stop, "cause", "local_emergency_stop"), (stop, "outcome", "cancelled"),
+            (contract, "consumed", False), (contract, "envelope", {"tampered": True}),
+            (approval, "engagement_id", "foreign"), (enrollment, "principal_hash", "f" * 64),
+            (execution, "capacity_reserved", True), (execution, "state", "uncertain"),
+        ):
+            original = getattr(record, field)
+            setattr(record, field, value)
+            db.commit()
+            assert "managed_stop" not in client.get(url, headers=auth_headers).json(), field
+            setattr(record, field, original)
+            db.commit()
+        db.refresh(execution)
+        assert execution.state == "failed" and execution.capacity_reserved is False

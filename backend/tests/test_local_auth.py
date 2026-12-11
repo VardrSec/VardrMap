@@ -124,7 +124,9 @@ def test_owner_run_request_is_idempotent_and_never_changes_execution(local_setup
         reply = client.post(path, headers=headers)
         assert reply.status_code == 200 and reply.json()["job_id"] == job_id
         assert client.post(path, headers=headers).json() == reply.json()
-        assert client.get(root).json()["jobs"][0]["run_requested_at"] == reply.json()["requested_at"]
+        listed = client.get(root).json()["jobs"][0]
+        assert listed["run_requested_at"] == reply.json()["requested_at"]
+        assert listed["run_request_id"] == reply.json()["request_id"]
         db.refresh(job)
         assert job.status == "pending" and job.managed_approval_id is None and job.upload_token_hash is None
         assert db.query(ManagedApproval).count() == db.query(ManagedContract).count() == db.query(JobExecution).count() == 0
@@ -243,6 +245,511 @@ def test_unsigned_review_bindings_require_an_eligible_job_and_local_owner(local_
             assert "local_review_installations" not in jobs()[selected]
             setattr(job, field, prior)
         db.rollback()
+
+
+@pytest.mark.parametrize("owned_claim", [False, True])
+def test_ordinary_review_requires_exact_request_owner_and_current_desktop_contact(local_setup, monkeypatch, owned_claim):
+    from models import AuditLog
+
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    assert login(client).is_success
+    csrf = csrf_headers(client)
+    engagement, job_id, sibling = (str(uuid.uuid4()) for _ in range(3))
+    binding = "a" * 64
+    contact_token = "vmct_" + secrets.token_urlsafe(32)
+    bearer_token = "vmap_" + secrets.token_urlsafe(32)
+    runner_token = "vmap_" + secrets.token_urlsafe(32)
+    root = f"/engagements/{engagement}/jobs"
+    route = f"{root}/{job_id}/ordinary-review"
+    path = f"{route}/{binding}"
+    with sessions() as db:
+        db.add(Engagement(id=engagement, name="Inert review", owner_github_id=owner))
+        db.commit()
+        contact = ApiKey(github_id=owner, scope="contact", installation_binding=binding,
+                         key_hash=hashlib.sha256(contact_token.encode()).hexdigest())
+        api_key = ApiKey(github_id=owner, scope="full", key_hash=hashlib.sha256(bearer_token.encode()).hexdigest())
+        runner_key = ApiKey(github_id=owner, scope="runner", key_hash=hashlib.sha256(runner_token.encode()).hexdigest())
+        db.add_all([contact, api_key, runner_key])
+        for selected in (job_id, sibling):
+            db.add(ScanJob(id=selected, program_id=engagement, owner_github_id=owner,
+                           status="pending", tool_type="httpx", target_source="scope"))
+        db.commit()
+        report = {
+            "Authorization": "Bearer " + contact_token,
+            "X-Contact-Identity": f"{contact.id}:{binding}",
+        }
+        assert client.get(path).status_code == 404
+        assert client.post("/installation/contact", headers=report).is_success
+        receipt = client.post(f"{root}/{job_id}/run-request", headers=csrf).json()
+        assert client.get(path).status_code == 404
+        assert "ordinary_review_installations" not in next(
+            job for job in client.get(root).json()["jobs"] if job["id"] == job_id
+        )
+        assert client.post("/installation/contact", headers={
+            **report, "X-Contact-Ordinary-Review": "ordinary-review-v1",
+        }).is_success
+        response = client.get(path)
+        assert response.is_success and response.headers["cache-control"] == "no-store"
+        assert response.json() == {
+            "job_id": receipt["job_id"], "requested_at": receipt["requested_at"],
+            "engagement_id": engagement, "binding": binding, "target_source": "scope", "tool": "httpx",
+        }
+        rows = {row["id"]: row for row in client.get(root).json()["jobs"]}
+        assert [lease["binding"] for lease in rows[job_id]["ordinary_review_installations"]] == [binding]
+        assert "ordinary_review_installations" not in rows[sibling]
+        for invalid in (f"{root}/{sibling}/ordinary-review/{binding}", f"{route}/" + "b" * 64):
+            assert client.get(invalid).status_code == 404
+        assert client.get(path, headers={"Authorization": "Bearer " + bearer_token}).status_code == 404
+        launch = f"{root}/{job_id}/ordinary-launch/{binding}"
+        runner = {"Authorization": "Bearer " + runner_token}
+        params = {"requested_at": receipt["requested_at"]}
+        preview = client.get(launch, headers=runner, params=params)
+        assert preview.is_success and preview.headers["cache-control"] == "no-store"
+        assert preview.json()["request_id"] == receipt["request_id"]
+        assert preview.json()["job"]["id"] == job_id
+        assert client.get(launch, headers={"Authorization": "Bearer " + bearer_token}, params=params).status_code == 404
+        for method in (client.get, client.post):
+            assert method(launch, headers={"Authorization": "Bearer " + contact_token}, params=params).status_code == 403
+            assert method(launch.replace(binding, "b" * 64), headers=runner, params=params).status_code == 404
+            assert method(launch, headers=runner, params={"requested_at": "2026-01-01T00:00:00+00:00"}).status_code == 404
+            assert method(launch.replace(job_id, sibling), headers=runner, params=params).status_code == 404
+        db.expire_all()
+        assert {db.get(ScanJob, item).status for item in (job_id, sibling)} == {"pending"}
+        assert db.get(ScanJob, job_id).started_at is None
+        claim_options = {}
+        launch_url = launch
+        if owned_claim:
+            monkeypatch.setenv("ALLOWED_ORIGINS", f"{ORIGIN},https://localhost:8443")
+            launch_url = "https://vardrsec.localhost:8443" + launch
+            claim_options = {"json": {"runner_id": str(uuid.uuid4()), "run_id": "1" * 32,
+                                      "origin": "https://vardrsec.localhost:8443/backend"}}
+            assert client.post(launch, headers=runner, params=params, **claim_options).status_code == 404
+        claimed = client.post(launch_url, headers=runner, params=params, **claim_options)
+        assert claimed.is_success and claimed.json()["status"] == "running"
+        assert claimed.json()["id"] == job_id
+        if owned_claim:
+            association = claimed.json()["ordinary_execution"]
+            assert association["binding"] == binding and association["run_id"] == "1" * 32
+            assert association["request_id"] == receipt["request_id"]
+            received = client.get(f"/jobs/{job_id}/execution").json()
+            assert received["ordinary_execution"] == association
+            assert not received["termination_confirmed"]
+            assert "ordinary_journal_recovery" not in received
+        assert client.post(launch, headers=runner, params=params).status_code == 404
+        assert client.get(path).status_code == 404
+        db.expire_all()
+        selected = db.get(ScanJob, job_id)
+        assert selected.started_at is not None
+        selected.status = "pending"
+        db.commit()
+        assert client.get(path).status_code == 404
+        assert client.get(launch, headers=runner, params=params).status_code == 404
+        db.refresh(contact)
+        contact.revoked_at = datetime.now(timezone.utc)
+        db.commit()
+        assert client.get(path).status_code == 404
+        assert db.query(JobExecution).count() == int(owned_claim)
+        assert db.query(ManagedApproval).count() == db.query(ManagedContract).count() == 0
+        assert db.query(AuditLog).filter_by(action="request_run").count() == 1
+
+
+@pytest.mark.parametrize("confirmed_stop", [False, True])
+def test_ordinary_recovery_is_write_once_and_visible_only_for_exact_terminal_owner(local_setup, confirmed_stop):
+    import json
+    from models import AuditLog, OrdinaryRecoveryAssociation
+
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    assert login(client).is_success
+    runner_token = "vmap_" + secrets.token_urlsafe(32)
+    contact_token = "vmct_" + secrets.token_urlsafe(32)
+    headers = {"Authorization": "Bearer " + runner_token}
+    job_id, engagement, runner_id = (str(uuid.uuid4()) for _ in range(3))
+    binding, run = "a" * 64, "1" * 32
+    origin = "https://fixture.invalid/backend"
+    capability = secrets.token_urlsafe(32)
+    with sessions() as db:
+        db.add(Engagement(id=engagement, name="Inert recovery", owner_github_id=owner))
+        db.commit()
+        contact = ApiKey(github_id=owner, scope="contact", installation_binding=binding,
+                         key_hash=hashlib.sha256(contact_token.encode()).hexdigest(),
+                         contact_ordinary_review_expires=local_auth.now() + timedelta(minutes=1))
+        runner_key = ApiKey(github_id=owner, scope="runner", key_hash=hashlib.sha256(runner_token.encode()).hexdigest())
+        db.add_all([contact, runner_key, ScanJob(id=job_id, program_id=engagement, owner_github_id=owner,
+                                                status="pending", tool_type="httpx", target_source="scope")])
+        db.commit()
+        requested = client.post(
+            f"/engagements/{engagement}/jobs/{job_id}/run-request", headers=csrf_headers(client),
+        )
+        assert requested.is_success
+        record = db.query(AuditLog).filter_by(action="request_run", resource_id=job_id).one()
+        assert requested.json()["request_id"] == record.id
+        job = db.get(ScanJob, job_id)
+        job.status = "running"
+        execution = JobExecution(job_id=job_id, runner_id=runner_id, origin=origin, owner=owner,
+                                 principal_hash=hashlib.sha256(headers["Authorization"].encode()).hexdigest(),
+                                 token_hash=hashlib.sha256(capability.encode()).hexdigest(),
+                                 expires_at=local_auth.now() + timedelta(minutes=1), state="active",
+                                 capacity_reserved=True)
+        db.add(execution)
+        db.commit()
+        expires = int(datetime.now(timezone.utc).timestamp()) + 120
+        message = json.dumps([
+            "vardrsec-ordinary-recovery-v1", contact.id, binding, owner, origin, engagement, job_id, expires,
+        ], separators=(",", ":")).encode("ascii")
+        proof = {"key_id": contact.id, "binding": binding, "expires_at": expires,
+                 "mac": hmac.digest(bytes.fromhex(contact.key_hash), message, "sha256").hex()}
+        body = {"runner_id": runner_id, "origin": origin, "token": capability, "run_id": run, "installation": proof}
+        path = f"/jobs/{job_id}/ordinary-recovery"
+        receipt_path = f"/jobs/{job_id}/execution"
+        assert client.post(path, json=body, headers={"Authorization": "Bearer " + contact_token}).status_code == 403
+        assert client.post(path, json={**body, "runner_id": str(uuid.uuid4())}, headers=headers).status_code == 404
+        assert client.post(path, json={**body, "token": "z" * 32}, headers=headers).status_code == 404
+        assert client.post(path, json={**body, "installation": {**proof, "mac": "0" * 64}}, headers=headers).status_code == 404
+        assert client.post(path, json={**body, "installation": {**proof, "binding": "b" * 64}}, headers=headers).status_code == 404
+        opt_in = {**headers, "X-Vardr-Ordinary-Request": record.id}
+        assert client.post(path, json=body, headers={**headers, "X-Vardr-Ordinary-Request": str(uuid.uuid4())}).status_code == 404
+        assert client.post(path, json=body, headers=[*opt_in.items(), ("X-Vardr-Ordinary-Request", record.id)]).status_code == 404
+
+        for field, invalid in {
+            "id": str(uuid.uuid4()), "github_id": "different owner", "program_id": str(uuid.uuid4()),
+            "resource_id": str(uuid.uuid4()), "action": "update", "resource_type": "engagement",
+        }.items():
+            original = getattr(record, field)
+            setattr(record, field, invalid)
+            db.commit()
+            assert client.post(path, json=body, headers=headers).status_code == 404
+            setattr(record, field, original)
+            db.commit()
+        assert db.query(OrdinaryRecoveryAssociation).count() == 0
+
+        committed = client.post(path, json=body, headers=headers)
+        assert committed.is_success and committed.headers["cache-control"] == "no-store"
+        chosen = committed.json()
+        assert chosen == {"job_id": job_id, "engagement_id": engagement, "binding": binding, "run_id": run,
+                          "association_sha256": chosen["association_sha256"]}
+        assert client.post(path, json=body, headers=headers).json() == chosen
+        assert client.post(path, json=body, headers=opt_in).json() == {**chosen, "request_id": record.id}
+        assert client.post(path, json={**body, "run_id": "2" * 32}, headers=headers).status_code == 409
+        assert "ordinary_journal_recovery" not in client.get(receipt_path).json()
+
+        db.refresh(execution)
+        assert execution.state == "active" and execution.capacity_reserved
+        if confirmed_stop:
+            finish = f"/jobs/{job_id}/execution-finish"
+            payload = {"runner_id": runner_id, "origin": origin, "token": capability, "outcome": "cancelled"}
+            stop = {"run_id": run, "association_sha256": chosen["association_sha256"],
+                    "outcome": "cancelled", "reason": "remote_stop_requested"}
+            stopped = client.patch(f"/jobs/{job_id}", headers=csrf_headers(client),
+                                   json={"status": "failed", "error_message": "cancelled by operator"})
+            assert stopped.json()["execution_state"] == "cancel_requested"
+            pending = client.get(receipt_path).json()
+            assert pending["state"] == "cancel_requested" and not pending["termination_confirmed"]
+            assert pending["ordinary_execution"] == {**chosen, "request_id": record.id}
+            assert "stop" not in pending and "ordinary_journal_recovery" not in pending
+
+            db.refresh(execution)
+            execution.expires_at = local_auth.now() - timedelta(seconds=1)
+            db.commit()
+            for invalid in ({}, {"stop": {**stop, "run_id": "2" * 32}},
+                            {"stop": {**stop, "association_sha256": "b" * 64}},
+                            {"stop": {**stop, "outcome": "failed"}}):
+                assert client.post(finish, json={**payload, **invalid}, headers=headers).status_code == 409
+            assert client.post(finish, json={**payload, "token": "z" * 32, "stop": stop}, headers=headers).status_code == 404
+            expired = client.get(receipt_path).json()
+            assert expired["state"] == "uncertain" and not expired["termination_confirmed"]
+            assert "stop" not in expired and "ordinary_journal_recovery" not in expired
+
+            for _ in range(2):
+                assert client.post(finish, json={**payload, "stop": stop}, headers=headers).json() == {
+                    "state": "cancelled", "stop": stop,
+                }
+            different = {**payload, "stop": {**stop, "reason": "local_emergency_stop"}}
+            assert client.post(finish, json=different, headers=headers).status_code == 409
+            browser = client.get(receipt_path).json()
+            assert browser["state"] == "cancelled" and browser["termination_confirmed"]
+            assert browser["stop"] == stop
+            assert browser["ordinary_execution"] == pending["ordinary_execution"]
+            assert browser["ordinary_journal_recovery"]["run_id"] == run
+            runner = client.get(receipt_path, headers=headers).json()
+            assert runner["stop"] == stop and "ordinary_journal_recovery" not in runner
+            assert db.query(OrdinaryRecoveryAssociation).count() == db.query(JobExecution).count() == 1
+            return
+
+        # Stand-in for an authenticated failed finalization with no uploaded evidence.
+        execution.state = "failed"
+        db.commit()
+        terminal = client.get(receipt_path).json()
+        shown = terminal["ordinary_journal_recovery"]
+        assert {key: shown[key] for key in chosen} == chosen
+        assert set(shown) == set(chosen) | {"observed_at", "expires_at"}
+        assert terminal["ordinary_request_id"] == record.id
+        assert client.post(path, json=body, headers=opt_in).json() == {**chosen, "request_id": record.id}
+
+        original_action = record.action
+        record.action = "update"
+        db.commit()
+        assert client.post(path, json=body, headers=opt_in).status_code == 404
+        held = client.get(receipt_path).json()
+        assert "ordinary_journal_recovery" not in held and "ordinary_request_id" not in held
+        assert held["state"] == "failed" and held["termination_confirmed"] is False
+        record.action = original_action
+        db.commit()
+        assert "ordinary_journal_recovery" not in client.get(receipt_path, headers=headers).json()
+        db.refresh(contact)
+        contact.revoked_at = local_auth.now()
+        db.commit()
+        assert "ordinary_journal_recovery" not in client.get(receipt_path).json()
+        assert db.query(OrdinaryRecoveryAssociation).count() == db.query(JobExecution).count() == 1
+        assert db.query(ManagedApproval).count() == db.query(ManagedContract).count() == 0
+
+
+@pytest.mark.parametrize("case", ["done", "failed", "owner_cancel", "owner_wrong_token", "release",
+                                  "missing_request", "wrong_request", "wrong_engagement", "unexpected_proof",
+                                  "wrong_origin", "bad_header", "no_header", "prior_claim"])
+def test_plain_claim_evidence_is_optional_and_bound_to_original_claim(local_setup, monkeypatch, case):
+    import json
+
+    from models import AuditLog, OrdinaryClaimEvidence
+
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    assert login(client).is_success
+    monkeypatch.setenv("ALLOWED_ORIGINS", ORIGIN + ",https://localhost:41473")
+    runner_key = "vmap_" + secrets.token_urlsafe(32)
+    headers = {"Authorization": "Bearer " + runner_key}
+    engagement, job_id = str(uuid.uuid4()), str(uuid.uuid4())
+    origin = "https://vardrsec.localhost:41473"
+    path = f"/jobs/{job_id}"
+    with sessions() as db:
+        db.add(Engagement(id=engagement, name="Inert plain claim", owner_github_id=owner))
+        db.commit()
+        binding = "a" * 64
+        contact = ApiKey(
+            github_id=owner, scope="contact", installation_binding=binding,
+            key_hash=hashlib.sha256(secrets.token_bytes(32)).hexdigest(),
+            contact_ordinary_review_expires=local_auth.now() + timedelta(minutes=1),
+        )
+        db.add_all([contact, ApiKey(github_id=owner, scope="runner",
+                                   key_hash=hashlib.sha256(runner_key.encode()).hexdigest()),
+                    ScanJob(id=job_id, program_id=engagement, owner_github_id=owner,
+                            status="pending", tool_type="httpx", target_source="scope")])
+        db.commit()
+        if case != "missing_request":
+            receipt = client.post(
+                f"/engagements/{engagement}/jobs/{job_id}/run-request", headers=csrf_headers(client),
+            )
+            assert receipt.is_success
+            request_id = receipt.json()["request_id"]
+        else:
+            request_id = str(uuid.uuid4())
+        annotation = {"request_id": request_id, "run_id": "1" * 32,
+                      "engagement_id": engagement, "installation_hint": binding}
+        if case == "wrong_request":
+            annotation["request_id"] = str(uuid.uuid4())
+        if case == "wrong_engagement":
+            annotation["engagement_id"] = str(uuid.uuid4())
+        if case == "unexpected_proof":
+            annotation["installation"] = {"binding": binding}
+        if case == "prior_claim":
+            job = db.get(ScanJob, job_id)
+            job.started_at = local_auth.now() - timedelta(minutes=1)
+            db.commit()
+
+        claim_headers = dict(headers)
+        if case != "no_header":
+            claim_headers["X-Vardr-Ordinary-Evidence"] = "{" if case == "bad_header" else json.dumps(annotation)
+        # Model the approved Full proxy request (HTTPS and the fixed Runner hostname).
+        claim_origin = "https://vardrsec.localhost:41474" if case == "wrong_origin" else origin
+        claimed = client.post(f"{claim_origin}{path}/claim", headers=claim_headers)
+        assert claimed.is_success
+        assert claimed.headers["cache-control"] == "no-store"
+        assert "execution_control" not in claimed.json()
+        upload = claimed.json()["upload_token"]
+        assert db.query(JobExecution).count() == 0
+        observation_path = path + "/execution"
+        if case not in {"done", "failed", "owner_cancel", "owner_wrong_token", "release"}:
+            assert "ordinary_claim_evidence" not in claimed.json()
+            assert db.query(OrdinaryClaimEvidence).count() == 0
+            assert client.get(observation_path).status_code == 404
+            return
+
+        chosen = claimed.json()["ordinary_claim_evidence"]
+        assert set(chosen) == {"request_id", "job_id", "engagement_id", "binding", "run_id", "association_sha256", "claim_nonce"}
+        assert (chosen["request_id"], chosen["job_id"], chosen["engagement_id"], chosen["binding"], chosen["run_id"]) == (
+            request_id, job_id, engagement, binding, "1" * 32)
+        assert client.post(f"{origin}{path}/claim", headers=claim_headers).status_code == 409
+        assert client.get(observation_path, headers=headers).status_code == 404
+        current = client.get(observation_path).json()
+        assert current["state"] == "uncertain" and current["ordinary_claim_observed"] is True
+        assert current["termination_confirmed"] is False and "runner_id" not in current
+        assert current["ordinary_request_id"] == request_id and current["ordinary_run_id"] == chosen["run_id"]
+        assert "ordinary_journal_recovery" not in current
+
+        token_header = {**headers, "X-Job-Upload-Token": upload}
+        if case in {"owner_cancel", "owner_wrong_token"}:
+            owner_headers = csrf_headers(client)
+            if case == "owner_wrong_token":
+                owner_headers["X-Job-Upload-Token"] = "w" * 32
+            terminal = client.patch(path, json={"status": "failed", "error_message": "Cancelled"}, headers=owner_headers)
+            assert terminal.is_success
+            assert client.get(observation_path).json() == {**current, "status": "failed"}
+        elif case == "release":
+            assert client.patch(path, json={"status": "pending"}, headers=token_header).is_success
+            second = client.post(f"{origin}{path}/claim", headers=claim_headers)
+            assert second.is_success and "ordinary_claim_evidence" not in second.json()
+            assert client.patch(path, json={"status": "done"}, headers=token_header).status_code == 403
+            second_token = {**headers, "X-Job-Upload-Token": second.json()["upload_token"]}
+            assert client.patch(path, json={"status": "done"}, headers=second_token).is_success
+            assert client.get(observation_path).status_code == 404
+        else:
+            assert client.patch(path, json={"status": case}, headers=token_header).is_success
+            status = client.get(observation_path).json()
+            assert status["state"] == {"done": "completed", "failed": "failed"}[case]
+            assert status["termination_confirmed"] is False and status["ordinary_request_id"] == request_id
+            nested = status["ordinary_journal_recovery"]
+            assert {k: nested[k] for k in chosen if k not in {"request_id", "claim_nonce"}} == {
+                k: v for k, v in chosen.items() if k not in {"request_id", "claim_nonce"}
+            }
+            record = db.get(AuditLog, request_id)
+            record.action = "update"
+            db.commit()
+            assert client.get(observation_path).status_code == 404
+            record.action = "request_run"
+            db.refresh(contact)
+            contact.revoked_at = local_auth.now()
+            db.commit()
+            assert "ordinary_journal_recovery" not in client.get(observation_path).json()
+
+        assert db.query(OrdinaryClaimEvidence).count() == 1
+        assert db.query(JobExecution).count() == 0
+
+
+@pytest.mark.parametrize("case", ["reconnect", "lost_ack", "owner_stop", "mixed_header", "malformed_hint"])
+def test_plain_claim_installation_hint_requires_later_private_journal_verification(local_setup, monkeypatch, case):
+    import json
+
+    from models import OrdinaryClaimEvidence
+
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    assert login(client).is_success
+    monkeypatch.setenv("ALLOWED_ORIGINS", ORIGIN + ",https://localhost:41473")
+    runner_key = "vmap_" + secrets.token_urlsafe(32)
+    bearer = {"Authorization": "Bearer " + runner_key}
+    engagement, job_id = str(uuid.uuid4()), str(uuid.uuid4())
+    origin = "https://vardrsec.localhost:41473"
+    run_id, binding = "1" * 32, "a" * 64
+    job_path = f"/jobs/{job_id}"
+    observation = job_path + "/execution"
+    with sessions() as db:
+        db.add(Engagement(id=engagement, name="Inert delayed verification", owner_github_id=owner))
+        db.commit()
+        db.add_all([ApiKey(github_id=owner, scope="runner", key_hash=hashlib.sha256(runner_key.encode()).hexdigest()),
+                    ScanJob(id=job_id, program_id=engagement, owner_github_id=owner,
+                            status="pending", tool_type="httpx", target_source="scope")])
+        db.commit()
+        requested = client.post(
+            f"/engagements/{engagement}/jobs/{job_id}/run-request", headers=csrf_headers(client),
+        )
+        assert requested.is_success
+        request_id = requested.json()["request_id"]
+        assert db.query(ApiKey).filter_by(scope="contact").count() == 0
+
+        def annotation(**changes):
+            return json.dumps({"request_id": request_id, "engagement_id": engagement, "run_id": run_id,
+                               "installation_hint": binding, **changes})
+
+        raw = annotation()
+        if case == "mixed_header":
+            raw = annotation(installation={"key_id": str(uuid.uuid4()), "binding": binding,
+                                           "expires_at": 100, "mac": "e" * 64})
+        if case == "malformed_hint":
+            raw = annotation(installation_hint=binding.upper())
+        claimed = client.post(
+            f"{origin}{job_path}/claim", headers={**bearer, "X-Vardr-Ordinary-Evidence": raw},
+        )
+        assert claimed.is_success
+        assert claimed.headers["cache-control"] == "no-store"
+        assert "execution_control" not in claimed.json()
+        if case in {"mixed_header", "malformed_hint"}:
+            assert "ordinary_claim_evidence" not in claimed.json()
+            assert db.query(OrdinaryClaimEvidence).count() == 0
+            return
+
+        chosen = claimed.json()["ordinary_claim_evidence"]
+        assert set(chosen) == {
+            "request_id", "job_id", "engagement_id", "binding", "run_id", "association_sha256", "claim_nonce",
+        }
+        nonce = chosen["claim_nonce"]
+        assert len(nonce) == 64 and bytes.fromhex(nonce).hex() == nonce
+        digest = hashlib.sha256(json.dumps(
+            ["vardrsec-ordinary-claim-evidence-v1", request_id, job_id, engagement, origin + "/backend",
+             binding, run_id, nonce],
+            ensure_ascii=True, separators=(",", ":"),
+        ).encode("ascii")).hexdigest()
+        row = db.get(OrdinaryClaimEvidence, job_id)
+        assert chosen["association_sha256"] == row.association_sha256 == digest
+        assert all(getattr(row, column.name) != nonce for column in row.__table__.columns)
+        assert db.query(OrdinaryClaimEvidence).count() == 1
+        assert db.query(JobExecution).count() == 0
+
+        # A lost acknowledgement can make only the optional local proof
+        # unavailable. Neither replay form returns the nonce or a new claim.
+        for replay in (raw, annotation(run_id="2" * 32)):
+            repeated = client.post(f"{origin}{job_path}/claim",
+                                   headers={**bearer, "X-Vardr-Ordinary-Evidence": replay})
+            assert repeated.status_code == 409 and nonce not in repeated.text
+        assert client.get(observation, headers=bearer).status_code == 404
+        wait = client.get(observation)
+        assert nonce not in wait.text
+        assert wait.json()["ordinary_evidence_verification"] == "local-journal-v1"
+        assert wait.json()["ordinary_claim_observed"] is True
+        assert wait.json()["state"] == "uncertain" and wait.json()["termination_confirmed"] is False
+        assert "ordinary_journal_recovery" not in wait.json()
+
+        if case == "lost_ack":
+            assert client.get(observation).json() == wait.json()
+            assert db.query(OrdinaryClaimEvidence).count() == 1
+            return
+        if case == "owner_stop":
+            closed = client.patch(job_path, json={"status": "failed", "error_message": "Cancelled"},
+                                  headers=csrf_headers(client))
+            assert closed.is_success
+            assert client.get(observation).json() == {**wait.json(), "status": "failed"}
+            return
+
+        finished = client.patch(job_path, json={"status": "done"}, headers={
+            **bearer, "X-Job-Upload-Token": claimed.json()["upload_token"],
+        })
+        assert finished.is_success
+        assert "ordinary_journal_recovery" not in client.get(observation).json()
+
+        def enroll(selected_binding):
+            key = ApiKey(github_id=owner, scope="contact", installation_binding=selected_binding,
+                         key_hash=hashlib.sha256(secrets.token_bytes(32)).hexdigest(),
+                         contact_ordinary_review_expires=local_auth.now() + timedelta(minutes=1))
+            db.add(key)
+            db.commit()
+            return key
+
+        enroll("b" * 64)
+        assert "ordinary_journal_recovery" not in client.get(observation).json()
+        matching = enroll(binding)
+        terminal = client.get(observation)
+        assert nonce not in terminal.text
+        assert terminal.json()["state"] == "completed"
+        assert terminal.json()["termination_confirmed"] is False
+        assert terminal.json()["ordinary_evidence_verification"] == "local-journal-v1"
+        assert terminal.json()["ordinary_request_id"] == request_id
+        assert terminal.json()["ordinary_run_id"] == run_id
+        candidate = terminal.json()["ordinary_journal_recovery"]
+        assert candidate["binding"] == binding and candidate["association_sha256"] == digest
+        assert "claim_nonce" not in candidate
+        matching.revoked_at = local_auth.now()
+        db.commit()
+        assert "ordinary_journal_recovery" not in client.get(observation).json()
 
 
 @pytest.mark.parametrize("status_only", [False, True], ids=["managed", "status-only"])

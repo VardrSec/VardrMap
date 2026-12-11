@@ -59,8 +59,12 @@ RUN --network=none { runuser -u builduser -- env DEB_BUILD_OPTIONS=nocheck dpkg-
     && cd /out/source && sha256sum glibc_* > SHA256SUMS \
     && rm -rf /work/src /work/*.deb
 
-FROM debian:trixie-slim@sha256:7378260c0a098d27ac206225db5e7d92b8c7c84ea7afccc86eeb513756bbd392 AS util-linux-build
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential debhelper dh-exec dh-package-notes dh-sequence-installsysusers dh-debputy asciidoctor bc bison flex gettext libaudit-dev libcap-ng-dev libcrypt-dev libcryptsetup-dev libncurses-dev libpam0g-dev libreadline-dev libselinux1-dev libsqlite3-dev libsystemd-dev libtool libudev-dev netbase pkgconf po-debconf po4a socat systemd systemd-dev zlib1g-dev && rm -rf /var/lib/apt/lists/*
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS util-linux-build
+COPY util-linux/debian.sources /etc/apt/sources.list.d/debian.sources
+COPY util-linux/apt-release.sha256 /work/apt-release.sha256
+RUN apt-get -o APT::Update::Error-Mode=any update \
+    && (cd /var/lib/apt/lists && sha256sum -c /work/apt-release.sha256) \
+    && apt-get install -y --no-install-recommends build-essential debhelper dh-exec dh-package-notes dh-sequence-installsysusers dh-debputy asciidoctor bc bison flex gettext libaudit-dev libcap-ng-dev libcrypt-dev libcryptsetup-dev libncurses-dev libpam0g-dev libreadline-dev libselinux1-dev libsqlite3-dev libsystemd-dev libtool libudev-dev netbase pkgconf po-debconf po4a socat systemd systemd-dev zlib1g-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /work
 ADD --checksum=sha256:5b327ccd22f0f4ed28a389870aa51d04ecedb8693e52a1d122850f2b3188cbf6 https://deb.debian.org/debian/pool/main/u/util-linux/util-linux_2.41.5-0+deb13u1.debian.tar.xz util-linux_2.41.5-0+deb13u1.debian.tar.xz
 ADD --checksum=sha256:43e9b2cbebd10fdc598c4ad10217c8202c28de53af6eafc892c8e9b5cbf3a3a5 https://deb.debian.org/debian/pool/main/u/util-linux/util-linux_2.41.5-0+deb13u1.dsc util-linux_2.41.5-0+deb13u1.dsc
@@ -75,6 +79,7 @@ RUN --network=none dpkg-buildpackage -us -uc -B > /work/package-build.log 2>&1 |
 RUN mkdir -p /out/packages /out/source && cp ../libmount1_*.deb ../libblkid1_*.deb ../libsmartcols1_*.deb ../libuuid1_*.deb ../liblastlog2-2_*.deb ../mount_*.deb ../util-linux_*.deb /out/packages/ && cp ../util-linux_*.dsc ../util-linux_*.tar.* ../util-linux_*.buildinfo ../util-linux_*.changes /out/source/ || (tail -n 50 /work/package-build.log; ls -l /work; exit 1)
 COPY Dockerfile /out/source/Dockerfile
 COPY util-linux/source.txt /out/source/util-linux-source.txt
+COPY util-linux/debian.sources util-linux/apt-release.sha256 /out/source/
 COPY util-linux/qualified-packages.sha256 /out/source/qualified-packages.sha256
 RUN cd /out/packages && sha256sum -c /out/source/qualified-packages.sha256
 RUN chmod 0644 /out/source/* && cd /out/source && sha256sum ./* > SHA256SUMS

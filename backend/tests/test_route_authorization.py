@@ -59,17 +59,37 @@ RUNNER_ROUTES = {
     ("POST", "/engagements/{program_id}/services"),
     ("GET", "/engagements/{program_id}/proposals"),
     ("POST", "/engagements/{program_id}/proposals"),
+    ("GET", "/engagements/{program_id}/jobs/{job_id}/ordinary-launch/{binding}"),
+    ("POST", "/engagements/{program_id}/jobs/{job_id}/ordinary-launch/{binding}"),
     ("GET", "/jobs/pending"),
     ("POST", "/jobs/{job_id}/claim"),
     ("GET", "/jobs/{job_id}/execution"),
     ("POST", "/jobs/{job_id}/control"),
     ("POST", "/jobs/{job_id}/execution-finish"),
+    ("POST", "/jobs/{job_id}/ordinary-recovery"),  # exact owned lease and installation proof required
     ("PATCH", "/jobs/{job_id}"),
     ("GET", "/jobs/{job_id}/events"),
     ("POST", "/jobs/{job_id}/events"),
     ("POST", "/jobs/{job_id}/upload"),
     ("POST", "/runner/heartbeat"),
     ("GET", "/runner/status"),
+}
+
+# Contact transport is not application authority. These routes accept only a
+# contact credential; the diagnostic routes additionally require the exact
+# active installation identity and restrict access to a bound request.
+CONTACT_ROUTES = {
+    ("GET", "/installation/contact"),
+    ("POST", "/installation/contact"),
+    ("GET", "/engagements/{engagement_id}/local-diagnostics/{request_id}/host"),
+    ("POST", "/engagements/{engagement_id}/local-diagnostics/{request_id}/observation"),
+}
+DIAGNOSTIC_HOST_ROUTES = CONTACT_ROUTES - {
+    ("GET", "/installation/contact"), ("POST", "/installation/contact"),
+}
+DIAGNOSTIC_OWNER_WRITES = {
+    ("POST", "/engagements/{engagement_id}/local-diagnostics"),
+    ("POST", "/engagements/{engagement_id}/local-diagnostics/{request_id}/stop"),
 }
 
 # Engagement or job POSTs that only compute a preview and store nothing, so a
@@ -81,10 +101,12 @@ VIEWER_WRITES = {
 
 # Path parameters validated against a fixed set before any lookup. They get a
 # valid value so the request reaches the access check.
-_FIXED_PARAMS = {"{scope_type}": "in", "{revision}": "1"}
+_FIXED_PARAMS = {"{scope_type}": "in", "{revision}": "1", "{binding}": "a" * 64}
 
 _WRITE_GUARDS = ("require_member_write", "_writable_engagement", "require_engagement_owner")
-_ENGAGEMENT_PREFIXES = ("/engagements/{program_id}", "/jobs/{job_id}")
+_ENGAGEMENT_PREFIXES = (
+    "/engagements/{program_id}", "/jobs/{job_id}", "/engagements/{engagement_id}/local-diagnostics",
+)
 
 
 def _key(route, method):
@@ -120,12 +142,15 @@ def engagement_and_job(client):
 
 def _url(route, engagement_and_job):
     pid, job_id, _owner = engagement_and_job
-    path = route.path.replace("{program_id}", pid).replace("{job_id}", job_id)
+    path = (route.path.replace("{program_id}", pid).replace("{engagement_id}", pid)
+            .replace("{job_id}", job_id))
     for param, value in _FIXED_PARAMS.items():
         path = path.replace(param, value)
     while "{" in path:
         start = path.index("{")
         path = path[:start] + str(uuid.uuid4()) + path[path.index("}", start) + 1 :]
+    if "/ordinary-launch/" in path:
+        path += "?requested_at=2026-12-10T14%3A00%3A00%2B00%3A00"
     return path
 
 
@@ -142,7 +167,7 @@ def runner_headers(client, engagement_and_job):
 def test_every_route_is_accounted_for():
     """The lists name real routes, so a renamed route cannot leave a stale exemption."""
     served = {_key(route, method) for route, method in _routes()}
-    for listed in (PUBLIC, AUTHENTICATION, RUNNER_ROUTES, VIEWER_WRITES):
+    for listed in (PUBLIC, AUTHENTICATION, RUNNER_ROUTES, VIEWER_WRITES, CONTACT_ROUTES, DIAGNOSTIC_OWNER_WRITES):
         assert listed <= served, sorted(listed - served)
 
 
@@ -174,10 +199,25 @@ def test_contact_credentials_have_no_application_authority(client, engagement_an
         db.commit()
         try:
             for route, method in _routes():
-                if _key(route, method) in PUBLIC | AUTHENTICATION or route.path == "/installation/contact":
+                route_key = _key(route, method)
+                if route_key in PUBLIC | AUTHENTICATION:
                     continue
-                response = client.request(method, _url(route, engagement_and_job),
-                                          headers={"Authorization": "Bearer " + token}, json={})
+                url = _url(route, engagement_and_job)
+                headers = {"Authorization": "Bearer " + token}
+                if route_key in DIAGNOSTIC_HOST_ROUTES:
+                    # A well-formed observation must not bypass the identity or
+                    # bound-request checks, even with a valid contact bearer.
+                    payload = {"state": "starting"} if method == "POST" else None
+                    response = client.request(method, url, headers=headers, json=payload)
+                    assert response.status_code == 404, (method, route.path, response.status_code)
+                    response = client.request(method, url, headers={
+                        **headers, "X-Contact-Identity": f"{key.id}:{key.installation_binding}",
+                    }, json=payload)
+                    assert response.status_code == 404, (method, route.path, response.status_code)
+                    continue
+                if route_key in CONTACT_ROUTES:
+                    continue  # the installation identity/advertisement transport
+                response = client.request(method, url, headers=headers, json={})
                 assert response.status_code in (401, 403), (method, route.path, response.status_code)
         finally:
             db.delete(key)
@@ -188,7 +228,8 @@ def test_outsiders_never_reach_engagement_routes(client, engagement_and_job, oth
     leaks = []
     for route, method in _routes(scoped=True):
         res = client.request(method, _url(route, engagement_and_job), headers=other_headers, json={})
-        expected = {404} if method == "GET" else {404, 422}
+        expected = ({403} if _key(route, method) in DIAGNOSTIC_HOST_ROUTES
+                    else {404} if method == "GET" else {404, 422})
         if res.status_code not in expected:
             leaks.append(f"{method} {route.path} -> {res.status_code}")
     assert not leaks, (
@@ -203,7 +244,13 @@ def test_engagement_writes_apply_a_write_guard():
         if _key(route, method) in VIEWER_WRITES:
             continue
         source = inspect.getsource(route.endpoint)
-        if not any(guard in source for guard in _WRITE_GUARDS):
+        if _key(route, method) in DIAGNOSTIC_HOST_ROUTES:
+            guarded = "Depends(_host_contact)" in source
+        elif _key(route, method) in DIAGNOSTIC_OWNER_WRITES:
+            guarded = "Depends(_owner)" in source
+        else:
+            guarded = any(guard in source for guard in _WRITE_GUARDS)
+        if not guarded:
             unguarded.append(f"{method} {route.path} ({route.endpoint.__name__})")
     assert not unguarded, (
         "These engagement or job writes apply no write guard, so a viewer could call them. "

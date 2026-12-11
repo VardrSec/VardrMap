@@ -12,7 +12,8 @@ from test_migrations import BACKEND, database, migrate  # noqa: F401
 
 @pytest.mark.parametrize(
     "scenario",
-    ["failed_logins", "login_recovery", "password_changes", "active_request", "contact_rotation"],
+    ["failed_logins", "login_recovery", "password_changes", "active_request", "contact_rotation",
+     "ordinary_claim_evidence"],
 )
 def test_local_auth_concurrency(database, scenario):  # noqa: F811 - imported pytest fixture
     _, url = database
@@ -32,7 +33,7 @@ def test_local_auth_concurrency(database, scenario):  # noqa: F811 - imported py
             "DATABASE_URL": url,
             "ENV": "staging",
             "VARDRMAP_AUTH_METHODS": "github,local",
-            "ALLOWED_ORIGINS": "https://workspace.example",
+            "ALLOWED_ORIGINS": "https://workspace.example,https://localhost:41473",
             "BACKEND_JWT_SECRET": secrets.token_urlsafe(32),
         },
     )
