@@ -1472,6 +1472,7 @@ def associate_ordinary_recovery(
     control.no_store(response)
     execution = control.owned(db, job_id, current_user, request, body)
     job = db.query(ScanJob).filter_by(id=job_id).one()
+    _writable_engagement(job, current_user, db)
     return ordinary_recovery.associate(db, job, execution, body, request.headers.getlist("X-Vardr-Ordinary-Request"))
 
 

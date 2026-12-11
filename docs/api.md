@@ -1325,6 +1325,57 @@ contact. An unavailable job, installation or managed profile returns
 The local installation helper can read this status. Launch still requires the
 operator's explicit local authorization and successful worker checks.
 
+### `GET /engagements/{engagement_id}/jobs/{job_id}/ordinary-review/{binding}`
+
+Read the exact pending Ordinary run request for a local owner session and its
+active installation contact with a current Ordinary review advertisement.
+Returns the job, engagement and installation identifiers, request timestamp,
+tool and target source. This is a review handoff, not execution permission.
+
+### `GET /engagements/{program_id}/jobs/{job_id}/ordinary-launch/{binding}`
+
+Runner-scoped preview of one pending Ordinary request. The `requested_at` query
+parameter must match the persisted request's canonical UTC timestamp. The
+engagement, owner, job and active installation must match; dependencies and
+request eligibility are checked. Returns the request ID and selected job only.
+
+### `POST /engagements/{program_id}/jobs/{job_id}/ordinary-launch/{binding}`
+
+Claim the same selected request using the Runner credential and the exact
+request timestamp and binding. The existing writable-engagement and claim
+checks still apply. The optional controlled claim carries the Runner origin,
+identity and run ID; the owned execution and run association are bound in the
+claim transaction. Contact credentials cannot call this route.
+
+### `POST /jobs/{job_id}/ordinary-recovery`
+
+Associate evidence with an owned Ordinary execution, using the execution
+credential, matching run ID and installation proof. The caller must have
+write access to the engagement. A new association requires a current owned
+execution; repeating the exact retained association is idempotent, and a
+different association conflicts. This route does not issue execution authority.
+
+### Local diagnostic requests
+
+The diagnostic is a fixed local operation, not a general job or worker.
+Owner endpoints require a full-scope local session owning the engagement.
+Host endpoints require an active contact credential and the exact
+`X-Contact-Identity` (`key_id:installation_binding`); the selected request
+must belong to that owner and installation. Contact observations do not grant
+application or execution authority.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /engagements/{engagement_id}/local-diagnostics` | List the owner's retained requests and advertised installations. |
+| `POST /engagements/{engagement_id}/local-diagnostics` | Create inert intent with a request UUID and installation binding; an exact repeat is idempotent. |
+| `GET /engagements/{engagement_id}/local-diagnostics/{request_id}` | Read one retained request and observed status. |
+| `POST /engagements/{engagement_id}/local-diagnostics/{request_id}/stop` | Record owner stop intent; does not assert termination. |
+| `GET /engagements/{engagement_id}/local-diagnostics/{request_id}/host` | Read the host's bound request. |
+| `POST /engagements/{engagement_id}/local-diagnostics/{request_id}/observation` | Record an allowed observation for the bound request; terminal results require confirmed child termination. |
+
+The responses are served with `Cache-Control: no-store`. Stale observations
+remain uncertain; a Stop request is not evidence of termination.
+
 ### `GET /jobs/pending`
 Return `pending` jobs in engagements accessible with write permission to the authenticated user that are eligible to run now, oldest first. Read by `vardrrunner jobs run`, which executes what it returns once and exits; nothing polls in the background.
 

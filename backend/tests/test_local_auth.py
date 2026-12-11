@@ -403,6 +403,8 @@ def test_ordinary_recovery_is_write_once_and_visible_only_for_exact_terminal_own
         body = {"runner_id": runner_id, "origin": origin, "token": capability, "run_id": run, "installation": proof}
         path = f"/jobs/{job_id}/ordinary-recovery"
         receipt_path = f"/jobs/{job_id}/execution"
+        assert client.post(path, json=body, headers={"Authorization": "Bearer " + contact_token}).status_code == 403
+        assert client.post(path, json={**body, "runner_id": str(uuid.uuid4())}, headers=headers).status_code == 404
         assert client.post(path, json={**body, "token": "z" * 32}, headers=headers).status_code == 404
         assert client.post(path, json={**body, "installation": {**proof, "mac": "0" * 64}}, headers=headers).status_code == 404
         assert client.post(path, json={**body, "installation": {**proof, "binding": "b" * 64}}, headers=headers).status_code == 404

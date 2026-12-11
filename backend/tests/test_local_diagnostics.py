@@ -53,6 +53,8 @@ def test_request_is_inert_idempotent_and_pinned_to_one_installation(local_setup)
     offered = client.get(path).json()
     assert [item["binding"] for item in offered["installations"]] == [binding, other_binding]
     assert offered["contacts"] == [binding, other_binding]
+    assert client.post(path, json=body, headers=contact).status_code == 403
+    assert client.post(path, json=body, headers=other_contact).status_code == 403
     reply = client.post(path, json=body, headers=headers)
     assert reply.status_code == 200, reply.text
     request = reply.json()
@@ -63,6 +65,8 @@ def test_request_is_inert_idempotent_and_pinned_to_one_installation(local_setup)
     assert client.post(path, json=body, headers=headers).json() == request
     assert client.post(path, json={**body, "binding": other_binding}, headers=headers).status_code == 409
     assert client.get(selected, headers=contact).status_code == 403
+    assert client.post(selected + "/stop", headers=contact).status_code == 403
+    assert client.post(selected + "/stop", headers=other_contact).status_code == 403
     assert client.get(selected + "/host", headers=other_contact).status_code == 404
     assert client.get(selected + "/host", headers={"Authorization": contact["Authorization"]}).status_code == 404
     assert client.get(selected + "/host", headers=contact).json() == request
