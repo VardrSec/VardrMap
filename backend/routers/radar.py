@@ -5,7 +5,7 @@ Supported sources (all require no auth):
   - hackerone: https://hackerone.com/programs.json
 
 On refresh, new programs (not yet seen for this user) are stored with is_new="1".
-GET /radar marks all programs as seen (is_new="0") when the client fetches the list.
+POST /radar/seen returns the list and marks the returned programs as seen.
 """
 from datetime import datetime, timezone
 from typing import Optional
@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from db import get_db
 from deps import get_current_user
 from models import RadarProgram
+from outbound import public_addresses
 from security import validate_safe_url
 
 router = APIRouter(tags=["radar"])
@@ -79,17 +80,37 @@ def _parse_hackerone(data: dict | list) -> list[dict]:
 _PARSERS = {"bugcrowd": _parse_bugcrowd, "hackerone": _parse_hackerone}
 
 
+def _get_platform_response(url: str) -> httpx.Response:
+    original = httpx.URL(url)
+    addresses = public_addresses(original.host)
+    if not addresses:
+        raise httpx.ConnectError("Radar source has no approved addresses")
+    # Pin the TCP destination while preserving the original Host and TLS identity.
+    with httpx.Client(trust_env=False) as client:
+        for address in addresses:
+            try:
+                return client.get(
+                    original.copy_with(host=address),
+                    timeout=_FETCH_TIMEOUT,
+                    follow_redirects=False,
+                    headers={
+                        "Host": original.netloc.decode("ascii"),
+                        "User-Agent": "VardrMap/0.17 (+https://github.com/VardrSec)",
+                    },
+                    extensions={"sni_hostname": original.host},
+                )
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                continue
+    raise httpx.ConnectError("Could not connect to radar source")
+
+
 def _fetch_platform(platform: str) -> list[dict]:
-    url = _SOURCES[platform]
     try:
-        resp = httpx.get(url, timeout=_FETCH_TIMEOUT, follow_redirects=True,
-                         headers={"User-Agent": "VardrMap/0.17 (+https://github.com/VardrSec)"})
+        resp = _get_platform_response(_SOURCES[platform])
         resp.raise_for_status()
         data = resp.json()
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"Failed to fetch {platform}: {exc}")
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Error fetching {platform}: {exc}")
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail=f"Failed to fetch {platform}") from exc
     return _PARSERS[platform](data)
 
 
@@ -113,7 +134,21 @@ def list_radar(
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Return stored radar programs. Marks all as seen (is_new=False) after delivery."""
+    """Return stored radar programs without changing their status."""
+    return _radar_snapshot(platform, current_user, db, mark_seen=False)
+
+
+@router.post("/radar/seen")
+def mark_radar_seen(
+    platform: Optional[str] = None,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return the current radar snapshot and mark its programs as seen."""
+    return _radar_snapshot(platform, current_user, db, mark_seen=True)
+
+
+def _radar_snapshot(platform: str | None, current_user: dict, db: Session, *, mark_seen: bool):
     query = db.query(RadarProgram).filter(
         RadarProgram.owner_github_id == current_user["github_id"]
     )
@@ -122,11 +157,11 @@ def list_radar(
     rows = query.order_by(RadarProgram.discovered_at.desc()).all()
     result = [serialize_radar(r) for r in rows]
 
-    # Mark all returned programs as seen
-    for row in rows:
-        if row.is_new == "1":
-            row.is_new = "0"
-    db.commit()
+    if mark_seen:
+        for row in rows:
+            if row.is_new == "1":
+                row.is_new = "0"
+        db.commit()
 
     new_count = sum(1 for r in result if r["is_new"])
     return {"programs": result, "total": len(result), "new_count": new_count}

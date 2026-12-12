@@ -62,7 +62,7 @@ function RadarWidget({ authFetch, setMessage }: { authFetch: (p: string, i?: Req
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await authFetch("/radar");
+      const res = await authFetch("/radar/seen", { method: "POST" });
       if (!res.ok) throw new Error();
       const data = await res.json();
       setPrograms((data.programs ?? []).slice(0, 10));
