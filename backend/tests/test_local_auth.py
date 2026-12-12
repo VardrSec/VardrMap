@@ -1157,6 +1157,7 @@ def test_cookie_authenticated_writes_require_origin_and_csrf(local_setup, header
         == 403
     )
     assert client.post("/auth/local/logout", headers=headers).status_code == 403
+    assert client.post("/radar/seen", headers=headers).status_code == 403
     assert client.get("/me").status_code == 200
 
 

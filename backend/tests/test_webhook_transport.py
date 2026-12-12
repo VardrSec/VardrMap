@@ -28,7 +28,7 @@ def test_transport_pins_ip_preserves_hostname_and_checks_status():
 def test_rebinding_cannot_trigger_a_second_hostname_resolution():
     public = [(2, 1, 6, "", ("93.184.216.34", 443))]
     private = [(2, 1, 6, "", ("127.0.0.1", 443))]
-    with patch("notifications.socket.getaddrinfo", side_effect=[public, private]) as dns, patch("notifications._post_to_address") as post:
+    with patch("outbound.socket.getaddrinfo", side_effect=[public, private]) as dns, patch("notifications._post_to_address") as post:
         assert send_webhook("https://hooks.example/h", "hello")
         assert dns.call_count == 1
         post.assert_called_once_with("https://hooks.example/h", "93.184.216.34", "hello")

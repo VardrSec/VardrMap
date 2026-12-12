@@ -84,25 +84,25 @@ class TestSendWebhookSSRF:
         return out
 
     def test_public_host_is_sent(self):
-        with patch("notifications.socket.getaddrinfo", return_value=self._addrinfo("93.184.216.34")), \
+        with patch("outbound.socket.getaddrinfo", return_value=self._addrinfo("93.184.216.34")), \
              patch("notifications._post_to_address") as mock_post:
             assert send_webhook("https://example.com/h", "hi") is True
             mock_post.assert_called_once()
 
     def test_host_resolving_to_private_is_blocked(self):
-        with patch("notifications.socket.getaddrinfo", return_value=self._addrinfo("10.0.0.5")), \
+        with patch("outbound.socket.getaddrinfo", return_value=self._addrinfo("10.0.0.5")), \
              patch("notifications._post_to_address") as mock_post:
             assert send_webhook("https://sneaky.example/h", "hi") is False
             mock_post.assert_not_called()
 
     def test_host_resolving_to_metadata_ip_is_blocked(self):
-        with patch("notifications.socket.getaddrinfo", return_value=self._addrinfo("169.254.169.254")), \
+        with patch("outbound.socket.getaddrinfo", return_value=self._addrinfo("169.254.169.254")), \
              patch("notifications._post_to_address") as mock_post:
             assert send_webhook("https://metadata.example/h", "hi") is False
             mock_post.assert_not_called()
 
     def test_unresolvable_host_is_blocked(self):
-        with patch("notifications.socket.getaddrinfo", side_effect=socket.gaierror), \
+        with patch("outbound.socket.getaddrinfo", side_effect=socket.gaierror), \
              patch("notifications._post_to_address") as mock_post:
             assert send_webhook("https://nope.example/h", "hi") is False
             mock_post.assert_not_called()
@@ -110,14 +110,14 @@ class TestSendWebhookSSRF:
     def test_any_private_leg_blocks_mixed_resolution(self):
         # A name resolving to both a public and a private address is refused â€”
         # the private leg is the SSRF vector.
-        with patch("notifications.socket.getaddrinfo",
+        with patch("outbound.socket.getaddrinfo",
                    return_value=self._addrinfo("93.184.216.34", "10.0.0.5")), \
              patch("notifications._post_to_address") as mock_post:
             assert send_webhook("https://dual.example/h", "hi") is False
             mock_post.assert_not_called()
 
     def test_private_ip_literal_blocked_without_dns(self):
-        with patch("notifications.socket.getaddrinfo") as mock_resolve, \
+        with patch("outbound.socket.getaddrinfo") as mock_resolve, \
              patch("notifications._post_to_address") as mock_post:
             assert send_webhook("https://10.0.0.1/h", "hi") is False
             mock_resolve.assert_not_called()  # literal short-circuits DNS
@@ -130,7 +130,7 @@ class TestSendWebhookSSRF:
 
     def test_blocked_host_is_logged(self, caplog):
         """A blocked webhook is no longer a silent swallow â€” it logs a warning."""
-        with patch("notifications.socket.getaddrinfo", return_value=self._addrinfo("10.0.0.5")), \
+        with patch("outbound.socket.getaddrinfo", return_value=self._addrinfo("10.0.0.5")), \
              patch("notifications._post_to_address"):
             with caplog.at_level(logging.WARNING, logger="vardrmap.notifications"):
                 assert send_webhook("https://sneaky.example/h", "hi") is False
