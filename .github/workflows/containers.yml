@@ -68,7 +68,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 5
         if: github.event_name != 'workflow_dispatch' || !inputs.clean_build
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CACHE_DIR }}
           key: ${{ runner.os }}-vardrmap-buildkit-v1-${{ hashFiles('backend/Dockerfile', 'frontend/Dockerfile', 'backend/acl/**', 'frontend/acl/**', 'backend/glibc/**', 'frontend/glibc/**', 'backend/openssl/**', 'frontend/openssl/**', 'backend/util-linux/**', 'frontend/util-linux/**', 'backend/*.patch', 'frontend/*.patch', 'backend/*-source.txt', 'frontend/*-source.txt') }}
