@@ -1755,7 +1755,7 @@ A radar program object looks like:
 ```
 
 ### `GET /radar`
-Return stored radar programs for the authenticated user, ordered by `discovered_at` descending. Marks all returned programs as seen (`is_new = false`).
+Return stored radar programs for the authenticated user, ordered by `discovered_at` descending. This request leaves their seen status unchanged.
 
 **Query parameters**
 | Parameter | Description |
@@ -1768,6 +1768,10 @@ Return stored radar programs for the authenticated user, ordered by `discovered_
 ```
 
 `new_count` reflects how many programs were `is_new = true` before this call marked them as seen.
+
+### `POST /radar/seen`
+
+Return the same snapshot as `GET /radar` and mark the returned programs as seen. The response includes their seen status before the update. Supports the same optional `platform` filter. Local session requests require the usual origin and CSRF token.
 
 ### `POST /radar/refresh`
 Fetch program listings from platform APIs and upsert into the database. Programs that have never been seen before are inserted with `is_new = true`. Programs already stored are updated in place (`last_fetched_at` refreshed, metadata synced).
