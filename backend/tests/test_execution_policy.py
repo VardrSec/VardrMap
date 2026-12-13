@@ -1,10 +1,4 @@
-"""Integration tests for policy evaluation through the real API.
-
-`test_policy.py` proves the decision logic. These prove it is wired in — that a
-job outside scope or outside its window comes back with a warning rather than
-being refused, that the evaluation runs again at claim and on the PATCH route
-into `running`, and that stop-work is the one finding that still blocks.
-"""
+"""Queue and claim integration tests for hard gates and legacy warnings."""
 import pytest
 
 from db import SessionLocal
@@ -145,7 +139,7 @@ def test_pentest_with_active_authorization_is_clean(client, auth_headers, engage
     assert _warnings(res) == []
 
 
-def test_expired_testing_window_warns(client, auth_headers, engagement):
+def test_expired_testing_window_is_denied(client, auth_headers, engagement):
     from datetime import datetime, timedelta, timezone
 
     _set(engagement, engagement_type="pentest")
@@ -156,8 +150,8 @@ def test_expired_testing_window_warns(client, auth_headers, engagement):
         window_end=datetime.now(timezone.utc) - timedelta(days=1),
     )
     res = _create_job(client, auth_headers, engagement)
-    assert res.status_code == 200
-    assert "outside_testing_window" in _reasons(res)
+    assert res.status_code == 403
+    assert res.json()["detail"]["reason"] == "outside_testing_window"
 
 
 def _add_recon(pid: str, host: str):
@@ -169,15 +163,10 @@ def _add_recon(pid: str, host: str):
         db.close()
 
 
-def test_recon_sourced_job_warns_when_a_recon_host_is_out_of_scope(
+def test_recon_sourced_job_is_denied_when_a_recon_host_is_out_of_scope(
     client, auth_headers, engagement
 ):
-    """The case the warning exists for.
-
-    Recon discovers hosts; scope is narrowed afterwards. A job sourced from
-    recon would otherwise quietly include a host that is no longer in scope —
-    the operator is told, and decides.
-    """
+    """An out-of-scope recon host blocks the queued job."""
     _add_recon(engagement, "api.acme.com")
     _add_recon(engagement, "leaked.example.net")
 
@@ -186,8 +175,8 @@ def test_recon_sourced_job_warns_when_a_recon_host_is_out_of_scope(
         json={"tool_type": "httpx", "target_source": "recon"},
         headers=auth_headers,
     )
-    assert res.status_code == 200
-    assert "target_out_of_scope" in _reasons(res)
+    assert res.status_code == 403
+    assert res.json()["detail"]["reason"] == "target_out_of_scope"
 
 
 def test_recon_sourced_job_is_clean_when_every_host_is_in_scope(
@@ -232,15 +221,15 @@ def test_stop_work_still_applies_without_scope(client, auth_headers):
         client.delete(f"/programs/{pid}", headers=auth_headers)
 
 
-def test_excluded_target_warns_even_with_matching_include(client, auth_headers, engagement):
+def test_excluded_target_is_denied_even_with_matching_include(client, auth_headers, engagement):
     client.post(
         f"/programs/{engagement}/scope/out",
         json={"value": "acme.com", "kind": "domain"},
         headers=auth_headers,
     )
     res = _create_job(client, auth_headers, engagement)
-    assert res.status_code == 200
-    assert "target_excluded" in _reasons(res)
+    assert res.status_code == 403
+    assert res.json()["detail"]["reason"] == "target_excluded"
 
 
 def test_a_warned_job_is_still_queued(client, auth_headers, engagement):
@@ -289,8 +278,8 @@ def test_job_stays_pending_after_a_denied_claim(client, auth_headers, engagement
         db.close()
 
 
-def test_claim_warns_when_window_closes_after_creation(client, auth_headers, engagement):
-    """Queued inside the window, claimed after it closed — the runner is told."""
+def test_claim_is_denied_when_window_closes_after_creation(client, auth_headers, engagement):
+    """A closed testing window blocks claim of a previously allowed job."""
     from datetime import datetime, timedelta, timezone
 
     job_id = _create_job(client, auth_headers, engagement).json()["id"]
@@ -302,11 +291,11 @@ def test_claim_warns_when_window_closes_after_creation(client, auth_headers, eng
     )
 
     res = client.post(f"/jobs/{job_id}/claim", headers=auth_headers)
-    assert res.status_code == 200
-    assert "outside_testing_window" in _reasons(res)
+    assert res.status_code == 403
+    assert res.json()["detail"]["reason"] == "outside_testing_window"
 
 
-def test_claim_warns_when_scope_is_revoked_after_creation(
+def test_claim_is_denied_when_scope_is_revoked_after_creation(
     client, auth_headers, engagement
 ):
     job_id = _create_job(client, auth_headers, engagement).json()["id"]
@@ -316,8 +305,8 @@ def test_claim_warns_when_scope_is_revoked_after_creation(
         headers=auth_headers,
     )
     res = client.post(f"/jobs/{job_id}/claim", headers=auth_headers)
-    assert res.status_code == 200
-    assert "target_excluded" in _reasons(res)
+    assert res.status_code == 403
+    assert res.json()["detail"]["reason"] == "target_excluded"
 
 
 def test_claim_succeeds_cleanly_when_nothing_is_flagged(client, auth_headers, engagement):

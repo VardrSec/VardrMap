@@ -1,3 +1,4 @@
+import io
 import json
 import re
 from typing import Any
@@ -11,17 +12,20 @@ from security import strip_html
 
 # Try JSONL first (newline-delimited, what most tools produce with -jsonl flags),
 # then fall back to a single JSON object/array. Both formats are common in the wild.
-def parse_json_or_jsonl(raw: bytes) -> Any:
+def parse_json_or_jsonl(raw: bytes, *, max_records: int | None = None) -> Any:
     text = raw.decode("utf-8", errors="replace").strip()
     if not text:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
     if "\n" in text:
-        lines = [line.strip() for line in text.splitlines() if line.strip()]
-        if not lines:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty")
         try:
-            return [json.loads(line) for line in lines]
+            records = []
+            for line in io.StringIO(text):
+                if not line.strip():
+                    continue
+                records.append(json.loads(line))
+                _check_record_count(records, max_records)
+            return records
         except json.JSONDecodeError:
             pass  # not valid JSONL, fall through and try as a single JSON blob
 
@@ -38,15 +42,18 @@ def parse_json_or_jsonl(raw: bytes) -> Any:
 _RESULT_KEYS = ("results", "findings")
 
 
-def normalize_to_list(parsed: Any) -> list[dict[str, Any]]:
-    if isinstance(parsed, list):
-        return [item for item in parsed if isinstance(item, dict)]
+def _check_record_count(records: list, maximum: int | None) -> None:
+    if maximum is not None and len(records) > maximum:
+        raise HTTPException(status_code=413, detail=f"Import exceeds the {maximum} record limit")
+
+
+def normalize_to_list(parsed: Any, *, max_records: int | None = None) -> list[dict[str, Any]]:
     if isinstance(parsed, dict):
-        for key in _RESULT_KEYS:
-            if isinstance(parsed.get(key), list):
-                return [item for item in parsed[key] if isinstance(item, dict)]
-        return [parsed]
-    raise HTTPException(status_code=400, detail="Unsupported JSON structure")
+        parsed = next((parsed[key] for key in _RESULT_KEYS if isinstance(parsed.get(key), list)), [parsed])
+    if not isinstance(parsed, list):
+        raise HTTPException(status_code=400, detail="Unsupported JSON structure")
+    _check_record_count(parsed, max_records)
+    return [item for item in parsed if isinstance(item, dict)]
 
 
 _URL_FIELD_MAX = 8192

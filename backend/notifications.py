@@ -22,6 +22,8 @@ attacker-controlled request target. Two layers guard it:
      internal addresses such as cloud-metadata endpoints. A blocked or
      unresolvable host means the request is never made.
 """
+import asyncio
+import html
 import ipaddress
 import logging
 import re
@@ -34,6 +36,7 @@ from outbound import is_blocked_ip, public_addresses
 logger = logging.getLogger("vardrmap.notifications")
 
 _WEBHOOK_TIMEOUT = 5  # seconds
+_DELIVERIES = asyncio.Semaphore(8)
 
 # Severity ordering for threshold comparison
 _SEVERITY_ORDER = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
@@ -82,22 +85,31 @@ def validate_webhook_url(url: str) -> Optional[str]:
     return None
 
 
-def _post_to_address(url: str, address: str, message: str) -> None:
+async def _post_to_address(url: str, address: str, message: str) -> None:
     original = httpx.URL(url)
     # Connect to the validated literal, with the original HTTP host and TLS
     # identity. No second hostname lookup can rebind the request inward.
     target = original.copy_with(host=address)
-    with httpx.Client(trust_env=False) as client:
-        response = client.post(
-            target, headers={"Host": original.netloc.decode("ascii")},
+    discord_text = re.sub(r"([\\*\x60_~|<>\[\]()#\-+!])", r"\\\1", message)
+    payload = {
+        "content": discord_text,
+        "allowed_mentions": {"parse": []},
+        "flags": 4,  # Discord suppresses link embeds.
+        "text": html.escape(message, quote=False),
+        "mrkdwn": False,
+        "unfurl_links": False,
+        "unfurl_media": False,
+    }
+    async with httpx.AsyncClient(trust_env=False) as client:
+        async with client.stream(
+            "POST", target, headers={"Host": original.netloc.decode("ascii")},
             extensions={"sni_hostname": original.raw_host.decode("ascii")},
-            json={"content": message, "text": message},
-            timeout=_WEBHOOK_TIMEOUT, follow_redirects=False,
-        )
-        response.raise_for_status()
+            json=payload, timeout=_WEBHOOK_TIMEOUT, follow_redirects=False,
+        ) as response:
+            response.raise_for_status()
 
 
-def send_webhook(url: str, message: str) -> bool:
+async def send_webhook(url: str, message: str) -> bool:
     """POST a notification message. Never raises — returns False on any failure
     or if the SSRF guard rejects the target.
 
@@ -116,11 +128,12 @@ def send_webhook(url: str, message: str) -> bool:
         return False
     try:
         host = urllib.parse.urlparse(url).hostname or ""
-        addresses = public_addresses(host)
-        if not addresses:
-            logger.warning("webhook not sent — host %r did not resolve to a public address", host)
-            return False
-        _post_to_address(url, addresses[0], message)
+        async with asyncio.timeout(_WEBHOOK_TIMEOUT), _DELIVERIES:
+            addresses = await asyncio.to_thread(public_addresses, host)
+            if not addresses:
+                logger.warning("webhook not sent — host %r did not resolve to a public address", host)
+                return False
+            await _post_to_address(url, addresses[0], message)
         logger.debug("webhook delivered to %s", host)
         return True
     except Exception as exc:

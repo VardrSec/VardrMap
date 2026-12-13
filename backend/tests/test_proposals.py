@@ -17,6 +17,16 @@ def _runner_headers(client, auth_headers) -> dict:
     return {"Authorization": f"Bearer {_runner_token(client, auth_headers)}"}
 
 
+@pytest.mark.parametrize("kind", ["jobs", "pipelines"])
+def test_only_full_scope_can_enqueue_directly(client, auth_headers, program_id, kind):
+    url = f"/engagements/{program_id}/{kind}"
+    job = {"tool_type": "httpx", "target_source": "scope"}
+    payload = job if kind == "jobs" else {"stages": [job]}
+    denied = client.post(url, json=payload, headers=_runner_headers(client, auth_headers))
+    assert denied.status_code == 403
+    assert client.post(url, json=payload, headers=auth_headers).status_code in (200, 201)
+
+
 def _propose(client, headers, program_id, **body):
     return client.post(f"/engagements/{program_id}/proposals", json=body, headers=headers)
 

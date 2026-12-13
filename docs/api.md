@@ -463,7 +463,7 @@ Release the emergency brake. **Owner only** — engaging a stop is a safety acti
 
 ### Legacy scope warnings
 
-For legacy manual jobs, job creation and job claim run the policy evaluator (`backend/policy.py`); claim is the only way a job enters `running`. Findings are **advisory** — staying in scope is the operator's responsibility, so a job outside scope or outside its testing window is still queued and still runs. Both responses carry a `warnings` array (`PATCH /jobs/{id}` returns an empty one):
+For legacy manual jobs, queue and claim enforce recorded target scope, testing windows and stop-work. Claim rechecks the current policy before changing the job to running. Both responses carry a warnings array for advisory engagement and authorization status. Runner-scoped credentials can propose jobs and claim eligible work. Direct queueing and proposal approval require full access.
 
 ```json
 {
@@ -471,14 +471,14 @@ For legacy manual jobs, job creation and job claim run the policy evaluator (`ba
   "status": "pending",
   "warnings": [
     {
-      "reason": "outside_testing_window",
-      "message": "The testing window has closed."
+      "reason": "engagement_not_active",
+      "message": "Engagement status is 'closed', not 'active'."
     }
   ]
 }
 ```
 
-The array is empty when nothing is flagged. `reason` is a stable code safe to branch on — a client that wants to treat a warning as fatal can. Current values: `engagement_not_active`, `authorization_missing`, `authorization_not_active`, `outside_testing_window`, `capability_prohibited`, `target_excluded`, `target_out_of_scope`, `scope_ambiguous`.
+The array is empty when nothing is flagged. Server denials return HTTP 403 with one of the following reason codes: `stop_work_active`, `outside_testing_window`, `target_excluded`, `target_out_of_scope`, or `scope_ambiguous`.
 
 Warnings are returned to the caller and **not** recorded in `audit_logs`.
 
@@ -2606,7 +2606,7 @@ jobs; resolved proposals cannot enqueue again. `applied_resource_id` identifies
 the first job, with pipeline dependencies retained in jobs. Queue approval does
 not advance the authorization revision or issue an execution contract.
 Both ordinary and approved pipeline creation now check Stop Work before any job
-is written; scope/window checks retain their existing advisory meaning.
+is written; scope and testing-window gates also apply to legacy queue and claim.
 
 Gate uploads may carry bounded optional Runner/tool provenance. These values are
 Runner-reported, not server-attested. Omitted historical provenance remains

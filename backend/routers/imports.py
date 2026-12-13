@@ -41,6 +41,7 @@ from sqlalchemy.orm import Session
 router = APIRouter()
 
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", "2097152"))
+MAX_NUCLEI_RECORDS = 2_000
 
 ALLOWED_EXTENSIONS = {".json", ".jsonl"}
 ALLOWED_CONTENT_TYPES = {
@@ -292,8 +293,9 @@ async def import_results(
     if len(raw) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File too large")
 
-    parsed = parse_json_or_jsonl(raw)
-    items = normalize_to_list(parsed)
+    max_records = MAX_NUCLEI_RECORDS if tool_type == "nuclei" else None
+    parsed = parse_json_or_jsonl(raw, max_records=max_records)
+    items = normalize_to_list(parsed, max_records=max_records)
     imported_count = 0
     new_count = 0
     updated_count = 0
