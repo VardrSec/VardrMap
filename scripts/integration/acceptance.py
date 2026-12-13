@@ -703,8 +703,15 @@ try:
     dead.close()
     unavailable = copy.deepcopy(spec)
     unavailable["id"] = "lab-unreachable"
-    unavailable["request"]["url"] = f"http://127.0.0.1:{dead_port}/users/42/profile"
-    approved_origins.append(f"http://127.0.0.1:{dead_port}")
+    dead_origin = f"http://127.0.0.1:{dead_port}"
+    unavailable["request"]["url"] = dead_origin + "/users/42/profile"
+    dead_scope_id = req(
+        "POST",
+        base + "/scope/in",
+        {"kind": "url", "value": dead_origin},
+        expected=(200, 201),
+    )["id"]
+    approved_origins.append(dead_origin)
     stored = req(
         "POST",
         base + "/test-cases",
@@ -727,6 +734,7 @@ try:
             "outcomes": [x.get("observed_outcome") for x in dead_result["executions"]],
         }
     )
+    req("DELETE", base + "/scope/in/" + dead_scope_id)
     admin_spec = copy.deepcopy(spec)
     admin_spec["id"] = "lab-admin-check"
     admin_spec["request"]["url"] = target + "/admin/settings"
