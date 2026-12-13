@@ -523,8 +523,7 @@ class Issuer:
                 "authority_revision": approval.revision,
                 "authority_sha256": result["context"]["authority_sha256"],
             }
-            if renew:
-                instant = max(now().replace(tzinfo=None), control.now())
+            if renew or consume_sha256 is not None:
                 permission = result["context"]
                 require(
                     job.started_at is not None and execution.duration_seconds > 0,
@@ -547,9 +546,12 @@ class Issuer:
                         )
                     )
                 )
+                launch_deadline = min(ceilings)
+            if renew:
+                instant = max(now().replace(tzinfo=None), control.now())
                 lease = min(
                     control.LEASE_SECONDS,
-                    int((min(ceilings) - instant).total_seconds()),
+                    int((launch_deadline - instant).total_seconds()),
                 )
                 require(
                     lease > 0 and execution.expires_at > instant,
@@ -586,7 +588,8 @@ class Issuer:
                 self._locked_time(db, now)
                 self.wire.approval(approval.envelope, result["context"], approval.owner, now())
                 require(
-                    execution.expires_at > max(now().replace(tzinfo=None), control.now()),
+                    min(execution.expires_at, launch_deadline)
+                    > max(now().replace(tzinfo=None), control.now()),
                     "live_control_expired_or_stopped",
                 )
                 response.update(

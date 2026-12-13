@@ -10,16 +10,21 @@ class TargetBudgetExhausted(HTTPException):
         super().__init__(409, "engagement target allowance exhausted")
 
 
+def case_requests(case):
+    requests = [case["request"]]
+    requests.extend(step["request"] for step in case.get("setup") or [])
+    requests.extend(identity["preflight"] for identity in _case_identities(case) if identity.get("preflight") is not None)
+    verification = case.get("write_verification")
+    if verification is not None:
+        requests.append(verification["request"])
+        if verification.get("reset") is not None:
+            requests.append(verification["reset"]["request"])
+    return requests
+
+
 def binding(case):
     try:
-        requests = [case["request"]]
-        requests.extend(step["request"] for step in case.get("setup") or [])
-        requests.extend(identity["preflight"] for identity in _case_identities(case) if identity.get("preflight") is not None)
-        verification = case.get("write_verification")
-        if verification is not None:
-            requests.append(verification["request"])
-            if verification.get("reset") is not None:
-                requests.append(verification["reset"]["request"])
+        requests = case_requests(case)
         origins = set()
         for request in requests:
             scheme, host, port = _preflight_origin(request["url"])

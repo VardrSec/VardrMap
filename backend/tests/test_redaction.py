@@ -75,6 +75,9 @@ def test_request_structure_survives_redaction():
         '{"client_secret": "cs_live_abc123"}',
         "username=admin&password=hunter2",
         '{"api_key": "sk_test_1234567890"}',
+        '{"api-key": "sk_test_1234567890"}',
+        '{"apiKey": "sk_test_1234567890"}',
+        "x_api_key=sk_test_1234567890",
     ],
 )
 def test_sensitive_body_keys_are_removed(body):

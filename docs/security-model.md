@@ -14,7 +14,7 @@ to the operator.
 | T2 | Cross-tenant read of another user's engagement | `get_engagement_or_404` → 404, never 403 | Implemented |
 | T3 | Secrets leaking into findings, evidence, logs, reports | Centralized redaction | Implemented; see limitations below |
 | T4 | SSRF via webhook or scan target | Resolve, reject unsafe addresses and pin webhook connections to approved IPs | Implemented (webhooks) |
-| T5 | Stolen runner API key → unauthorized job access or execution | Runner-scoped keys, hashed at rest; managed execution additionally binds enrollment, signed approval and local grants | Implemented; user-bound keys; legacy scope checks remain advisory |
+| T5 | Stolen runner API key → unauthorized job access or execution | Runner-scoped keys, hashed at rest; managed execution additionally binds enrollment, signed approval and local grants | Implemented with user-bound keys and server-side scope and testing-window checks at queue and claim |
 | T6 | Audit tampering | No FK constraints; append-only; survives subject deletion | Implemented |
 | T7 | Denial of service against a client | Per-job limits plus configured engagement target/duration allocations and owned concurrency reservations | Implemented for budgeted execution; not a universal process counter |
 | T8 | Prompt injection into AI triage | Heuristic redaction before provider calls; AI returns drafts, not execution authority | Implemented; see limitations below |
@@ -48,7 +48,7 @@ against them.
 | `engagement_not_active` | `engagement_status` is not `active` |
 | `authorization_missing` | Non-bounty engagement with no authorization record |
 | `authorization_not_active` | Authorization status is not `active` |
-| `outside_testing_window` | Now is before `window_start` or after `window_end` |
+| `outside_testing_window` | Now is before `window_start` or at or after `window_end` |
 | `stop_work_active` | The engagement's stop-work switch is engaged — **refuses with `403`, does not warn** |
 | `target_out_of_scope` | No in-scope rule matches the target |
 | `target_excluded` | An explicit exclusion matches |

@@ -101,16 +101,24 @@ _BEARER = re.compile(r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9\-._~+/=]{8,}")
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}\.[A-Za-z0-9_\-]{5,}\b")
 
 
+def _normalize_secret_key(name: str) -> str:
+    return name.lower().replace("-", "").replace("_", "")
+
+
+_NORMALIZED_HEADERS = frozenset(map(_normalize_secret_key, SENSITIVE_HEADERS))
+_NORMALIZED_KEYS = _NORMALIZED_HEADERS | frozenset(map(_normalize_secret_key, SENSITIVE_KEYS))
+
+
 def _redact_header_line(match: re.Match) -> str:
     name = match.group("name")
-    if name.lower() in SENSITIVE_HEADERS:
+    if _normalize_secret_key(name) in _NORMALIZED_HEADERS:
         return f"{name}: {PLACEHOLDER}"
     return match.group(0)
 
 
 def _sub_quoted(keys: frozenset[str]):
     def _apply(match: re.Match) -> str:
-        if match.group("key").strip("\"'").lower() in keys:
+        if _normalize_secret_key(match.group("key").strip("\"'")) in keys:
             quote = match.group("quote")
             return f"{match.group('key')}{match.group('sep')}{quote}{PLACEHOLDER}{quote}"
         return match.group(0)
@@ -120,7 +128,7 @@ def _sub_quoted(keys: frozenset[str]):
 
 def _sub_bare(keys: frozenset[str]):
     def _apply(match: re.Match) -> str:
-        if match.group("key").strip("\"'").lower() in keys:
+        if _normalize_secret_key(match.group("key").strip("\"'")) in keys:
             return f"{match.group('key')}{match.group('sep')}{PLACEHOLDER}"
         return match.group(0)
 
@@ -139,7 +147,7 @@ def redact_text(value: str | None, extra_keys: frozenset[str] | None = None) -> 
 
     text = _HEADER_LINE.sub(_redact_header_line, value)
 
-    keys = SENSITIVE_KEYS | ({k.lower() for k in extra_keys} if extra_keys else set())
+    keys = _NORMALIZED_KEYS | frozenset(map(_normalize_secret_key, extra_keys or ()))
     # Quoted first: a quoted value owns everything up to its closing quote, so
     # matching it before the bare pattern keeps spaces and commas inside the
     # secret rather than letting the value end early.
@@ -154,15 +162,14 @@ def redact_text(value: str | None, extra_keys: frozenset[str] | None = None) -> 
 
 def redact_mapping(data: dict, extra_keys: frozenset[str] | None = None) -> dict:
     """Recursively redact a decoded structure — headers dict, JSON body, params."""
-    keys = SENSITIVE_KEYS | ({k.lower() for k in extra_keys} if extra_keys else set())
-    header_names = SENSITIVE_HEADERS
+    keys = _NORMALIZED_KEYS | frozenset(map(_normalize_secret_key, extra_keys or ()))
 
     def _walk(node):
         if isinstance(node, dict):
             return {
                 k: (
                     PLACEHOLDER
-                    if isinstance(k, str) and (k.lower() in keys or k.lower() in header_names)
+                    if isinstance(k, str) and _normalize_secret_key(k) in keys
                     else _walk(v)
                 )
                 for k, v in node.items()

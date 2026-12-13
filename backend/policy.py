@@ -320,15 +320,9 @@ def evaluate_engagement(candidate: PolicyInput) -> PolicyDecision:
                 f"Authorization status is '{auth.status}', not 'active'.",
             )
 
-        now = _as_utc(candidate.now)
-        if auth.window_start and now < _as_utc(auth.window_start):
-            return PolicyDecision(
-                False, OUTSIDE_TESTING_WINDOW, "The testing window has not opened yet."
-            )
-        if auth.window_end and now > _as_utc(auth.window_end):
-            return PolicyDecision(
-                False, OUTSIDE_TESTING_WINDOW, "The testing window has closed."
-            )
+        window = evaluate_window(candidate)
+        if window is not None:
+            return window
 
         if auth.permitted_capabilities and candidate.capability not in auth.permitted_capabilities:
             return PolicyDecision(
@@ -338,6 +332,18 @@ def evaluate_engagement(candidate: PolicyInput) -> PolicyDecision:
             )
 
     return PolicyDecision(True, ALLOWED, "Engagement-level checks passed.")
+
+
+def evaluate_window(candidate: PolicyInput) -> Optional[PolicyDecision]:
+    auth = candidate.authorization
+    if auth is None:
+        return None
+    now = _as_utc(candidate.now)
+    if auth.window_start and now < _as_utc(auth.window_start):
+        return PolicyDecision(False, OUTSIDE_TESTING_WINDOW, "The testing window has not opened yet.")
+    if auth.window_end and now >= _as_utc(auth.window_end):
+        return PolicyDecision(False, OUTSIDE_TESTING_WINDOW, "The testing window has closed.")
+    return None
 
 
 def evaluate(candidate: PolicyInput) -> PolicyDecision:
@@ -352,24 +358,28 @@ def evaluate(candidate: PolicyInput) -> PolicyDecision:
     if not gate.allowed:
         return gate
 
-    kind, value = normalize_target(candidate.target)
+    return evaluate_scope(candidate, candidate.target)
+
+
+def evaluate_scope(candidate: PolicyInput, target: str) -> PolicyDecision:
+    kind, value = normalize_target(target)
     if not kind:
         return PolicyDecision(
             False,
             SCOPE_AMBIGUOUS,
-            f"Target '{candidate.target}' could not be resolved to a host, IP, or URL.",
+            "Target could not be resolved to a host, IP, or URL.",
         )
 
     # Exclusions first and unconditionally — an explicit carve-out is never
     # overridden by a broader include.
     for rule in candidate.scope_rules:
-        if rule.excluded and _rule_matches(rule, kind, value, candidate.target):
+        if rule.excluded and _rule_matches(rule, kind, value, target):
             return PolicyDecision(
                 False, TARGET_EXCLUDED, f"Target matches exclusion '{rule.value}'."
             )
 
     for rule in candidate.scope_rules:
-        if not rule.excluded and _rule_matches(rule, kind, value, candidate.target):
+        if not rule.excluded and _rule_matches(rule, kind, value, target):
             return PolicyDecision(True, ALLOWED, f"Target matches in-scope rule '{rule.value}'.")
 
     return PolicyDecision(

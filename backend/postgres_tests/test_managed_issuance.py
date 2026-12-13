@@ -36,14 +36,14 @@ spec=importlib.util.spec_from_file_location('isolated_managed_fixture',Path('tes
 fixture=importlib.util.module_from_spec(spec); spec.loader.exec_module(fixture)
 # Reuse the exact public fixture over the migrated PostgreSQL schema, not SQLite.
 fixture.create_engine=lambda *a,**kw: engine
-context=fixture.specimen.__wrapped__(Path(tempfile.mkdtemp(prefix='nm2-managed-')))
-s=next(context)
+fixture_context=fixture.specimen.__wrapped__(Path(tempfile.mkdtemp(prefix='nm2-managed-')))
+s=next(fixture_context)
 try:
 """
     code = (
         setup
         + "\n".join("    " + line for line in body.splitlines())
-        + "\nfinally:\n    next(context,None)\n"
+        + "\nfinally:\n    next(fixture_context,None)\n"
     )
     result = subprocess.run(
         [sys.executable, "-c", code],

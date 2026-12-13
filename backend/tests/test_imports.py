@@ -95,6 +95,20 @@ def test_invalid_json_rejected(client, auth_headers, program_id):
     assert res.status_code == 400
 
 
+def test_nuclei_import_caps_records_before_writing(client, auth_headers, program_id, monkeypatch):
+    from db import SessionLocal
+    from models import ScanItem
+    from routers import imports
+
+    monkeypatch.setattr(imports, "MAX_NUCLEI_RECORDS", 2)
+    payloads = (b"{}\n{}\n{}", b"[{},{},{}]", b'{"results":[{},{},{}]}')
+    for content in payloads:
+        response = _upload(client, auth_headers, program_id, content, "scan.json", "nuclei")
+        assert response.status_code == 413
+    with SessionLocal() as db:
+        assert db.query(ScanItem).filter_by(program_id=program_id).count() == 0
+
+
 def test_nuclei_import(client, auth_headers, program_id):
     payload = json.dumps([{
         "template-id": "xss-001",

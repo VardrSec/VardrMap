@@ -3,6 +3,7 @@ import io
 import json
 import logging
 import socket
+import asyncio
 from unittest.mock import patch
 
 import pytest
@@ -86,25 +87,25 @@ class TestSendWebhookSSRF:
     def test_public_host_is_sent(self):
         with patch("outbound.socket.getaddrinfo", return_value=self._addrinfo("93.184.216.34")), \
              patch("notifications._post_to_address") as mock_post:
-            assert send_webhook("https://example.com/h", "hi") is True
+            assert asyncio.run(send_webhook("https://example.com/h", "hi")) is True
             mock_post.assert_called_once()
 
     def test_host_resolving_to_private_is_blocked(self):
         with patch("outbound.socket.getaddrinfo", return_value=self._addrinfo("10.0.0.5")), \
              patch("notifications._post_to_address") as mock_post:
-            assert send_webhook("https://sneaky.example/h", "hi") is False
+            assert asyncio.run(send_webhook("https://sneaky.example/h", "hi")) is False
             mock_post.assert_not_called()
 
     def test_host_resolving_to_metadata_ip_is_blocked(self):
         with patch("outbound.socket.getaddrinfo", return_value=self._addrinfo("169.254.169.254")), \
              patch("notifications._post_to_address") as mock_post:
-            assert send_webhook("https://metadata.example/h", "hi") is False
+            assert asyncio.run(send_webhook("https://metadata.example/h", "hi")) is False
             mock_post.assert_not_called()
 
     def test_unresolvable_host_is_blocked(self):
         with patch("outbound.socket.getaddrinfo", side_effect=socket.gaierror), \
              patch("notifications._post_to_address") as mock_post:
-            assert send_webhook("https://nope.example/h", "hi") is False
+            assert asyncio.run(send_webhook("https://nope.example/h", "hi")) is False
             mock_post.assert_not_called()
 
     def test_any_private_leg_blocks_mixed_resolution(self):
@@ -113,19 +114,19 @@ class TestSendWebhookSSRF:
         with patch("outbound.socket.getaddrinfo",
                    return_value=self._addrinfo("93.184.216.34", "10.0.0.5")), \
              patch("notifications._post_to_address") as mock_post:
-            assert send_webhook("https://dual.example/h", "hi") is False
+            assert asyncio.run(send_webhook("https://dual.example/h", "hi")) is False
             mock_post.assert_not_called()
 
     def test_private_ip_literal_blocked_without_dns(self):
         with patch("outbound.socket.getaddrinfo") as mock_resolve, \
              patch("notifications._post_to_address") as mock_post:
-            assert send_webhook("https://10.0.0.1/h", "hi") is False
+            assert asyncio.run(send_webhook("https://10.0.0.1/h", "hi")) is False
             mock_resolve.assert_not_called()  # literal short-circuits DNS
             mock_post.assert_not_called()
 
     def test_http_scheme_blocked_before_send(self):
         with patch("notifications._post_to_address") as mock_post:
-            assert send_webhook("http://example.com/h", "hi") is False
+            assert asyncio.run(send_webhook("http://example.com/h", "hi")) is False
             mock_post.assert_not_called()
 
     def test_blocked_host_is_logged(self, caplog):
@@ -133,7 +134,7 @@ class TestSendWebhookSSRF:
         with patch("outbound.socket.getaddrinfo", return_value=self._addrinfo("10.0.0.5")), \
              patch("notifications._post_to_address"):
             with caplog.at_level(logging.WARNING, logger="vardrmap.notifications"):
-                assert send_webhook("https://sneaky.example/h", "hi") is False
+                assert asyncio.run(send_webhook("https://sneaky.example/h", "hi")) is False
         assert any("did not resolve to a public address" in r.message for r in caplog.records)
 
 

@@ -4,16 +4,8 @@
 turns the decision into something a router can return. Keeping the two apart is
 what lets the decision logic be tested exhaustively without a database.
 
-**Scope findings are advisory.** VardrMap warns that a target falls outside the
-recorded scope; it does not refuse to run. Staying inside scope is the
-operator's responsibility, the same as it is with every other tool in the kit —
-Burp and nmap do not police their users either, and a platform that guesses
-wrong blocks legitimate work mid-engagement. The reason codes are unchanged, so
-a caller that wants to treat a warning as fatal can.
-
-The one exception is **stop-work**, which still refuses. That is not the
-platform second-guessing the operator: it is the operator's own emergency brake,
-pulled deliberately, and honouring it is the entire point of having it.
+Queue and claim enforce stop-work, recorded testing windows and target scope.
+Legacy authorization and engagement status remain visible as warnings.
 """
 from __future__ import annotations
 
@@ -96,24 +88,27 @@ def check(
 ) -> Optional[policy.PolicyDecision]:
     """Evaluate the engagement and its targets. Returns None when nothing is flagged.
 
-    Raises 403 only for stop-work — the operator's own halt switch. Every other
-    reason (out-of-scope target, closed testing window, missing authorization,
-    inactive engagement) comes back as a decision for the caller to surface as a
-    warning; the work is not blocked.
+    Scope and window gates still run when legacy status checks produce a warning.
     """
     candidate = build_input(engagement, capability, db, now=now)
-    decision = policy.evaluate_all(candidate, targets)
-    if decision.allowed:
-        return None
+    advisory = policy.evaluate_engagement(candidate)
+    if advisory.reason == policy.STOP_WORK_ACTIVE:
+        _deny(advisory)
 
-    if decision.reason == policy.STOP_WORK_ACTIVE:
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "stop_work_active",
-                "reason": decision.reason,
-                "message": decision.detail,
-            },
-        )
+    window = policy.evaluate_window(candidate)
+    if window is not None:
+        _deny(window)
+    if candidate.scope_rules:
+        for target in targets:
+            decision = policy.evaluate_scope(candidate, target)
+            if not decision.allowed:
+                _deny(decision)
 
-    return decision
+    return None if advisory.allowed else advisory
+
+
+def _deny(decision: policy.PolicyDecision) -> None:
+    raise HTTPException(
+        status_code=403,
+        detail={"error": decision.reason, "reason": decision.reason, "message": decision.detail},
+    )

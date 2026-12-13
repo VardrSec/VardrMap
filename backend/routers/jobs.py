@@ -213,7 +213,7 @@ def _enforce_rate_ceiling(ceiling: int | None, tool_type: str, config: dict) -> 
     config["rate"] = min(_RATE_TOOL_DEFAULTS[tool_type], ceiling)
 
 
-def _validate_test_case_ref(program_id: str, config: dict, db: Session) -> None:
+def _validate_test_case_ref(program_id: str, config: dict, db: Session) -> AuthorizationTestCase:
     """A vardrgate job must name a test case that exists in this engagement.
 
     Checked at queue time rather than at hand-off: a job referencing a missing or
@@ -227,19 +227,20 @@ def _validate_test_case_ref(program_id: str, config: dict, db: Session) -> None:
             status_code=400,
             detail=f"{_VARDRGATE} requires config.test_case_id",
         )
-    exists = (
-        db.query(AuthorizationTestCase.id)
+    case = (
+        db.query(AuthorizationTestCase)
         .filter(
             AuthorizationTestCase.id == tc_id,
             AuthorizationTestCase.program_id == program_id,
         )
         .first()
     )
-    if not exists:
+    if case is None:
         raise HTTPException(
             status_code=404,
             detail="Test case not found",
         )
+    return case
 
 
 def _validate_ffuf_config(config: dict) -> None:
@@ -448,6 +449,7 @@ def notify_enqueued_job(job: ScanJob) -> None:
 
 def enqueue_job(program_id: str, body: JobCreate, current_user: dict, db: Session):
     """Validate and flush one job/audit in the caller-owned transaction; never commit."""
+    require_full_scope(current_user)
     engagement = get_engagement_or_404(program_id, current_user, db)
     require_member_write(engagement, current_user, db)
     if body.tool_type not in _VALID_TOOLS:
@@ -465,15 +467,12 @@ def enqueue_job(program_id: str, body: JobCreate, current_user: dict, db: Sessio
     if body.depends_on:
         _validate_dependency(body.depends_on, program_id, current_user["github_id"], db)
 
-    # Advisory: authorization, testing window and scope are evaluated and
-    # reported, not enforced — staying in scope is the operator's call. Only
-    # stop-work refuses, and that raises from inside check(). Re-checked at
-    # claim, because a job queued inside the window may be claimed after it closes.
+    # Recheck the scope and window again at claim using the current records.
     decision = enforcement.check(
         db,
         engagement,
         capability=body.tool_type,
-        targets=_resolve_targets(program_id, body.target_source, config, db),
+        targets=_job_policy_targets(program_id, body.tool_type, body.target_source, config, db),
     )
 
     job = ScanJob(
@@ -538,6 +537,7 @@ def _validate_dependency(parent_id: str, program_id: str, github_id: str, db: Se
 
 def enqueue_pipeline(program_id: str, body: PipelineCreate, current_user: dict, db: Session):
     """Validate all stages and flush their jobs/audits without committing or notifying."""
+    require_full_scope(current_user)
     engagement = get_engagement_or_404(program_id, current_user, db)
     require_member_write(engagement, current_user, db)
     stage_configs: list[dict] = []
@@ -556,12 +556,11 @@ def enqueue_pipeline(program_id: str, body: PipelineCreate, current_user: dict, 
             _validate_test_case_ref(program_id, config, db)
         stage_configs.append(config)
 
-    # Preserve advisory scope/window behavior, but honor Stop Work before any
-    # pipeline row is flushed, including when an operator approves a proposal.
+    # Apply all hard policy gates before flushing any pipeline stage.
     for stage, config in zip(body.stages, stage_configs):
         enforcement.check(
             db, engagement, capability=stage.tool_type,
-            targets=_resolve_targets(program_id, stage.target_source, config, db),
+            targets=_job_policy_targets(program_id, stage.tool_type, stage.target_source, config, db),
         )
 
     created: list[ScanJob] = []
@@ -611,6 +610,18 @@ class JobPreview(BaseModel):
     tool_type: str
     target_source: str
     config: Optional[dict] = None
+
+
+def _job_policy_targets(program_id: str, tool_type: str, target_source: str, config: dict, db: Session):
+    if tool_type == _VARDRGATE:
+        case = _validate_test_case_ref(program_id, config, db)
+        try:
+            yield from (request["url"] for request in target_budget.case_requests(case.spec))
+        except (KeyError, TypeError, AttributeError):
+            raise HTTPException(409, "Test case targets cannot be checked against scope") from None
+        return
+    # Runner's tool-specific filtering and ordering can differ from the preview.
+    yield from _resolve_targets(program_id, target_source, {}, db)
 
 
 def _resolve_targets(program_id: str, target_source: str, config: dict, db: Session) -> list[str]:
@@ -1245,7 +1256,7 @@ def _claim_job(job_id, request, body, current_user, db, response, *, authorize, 
 
     # Re-evaluate before handing work to a runner. A job queued while the testing
     # window was open may be claimed after it closed, or after stop-work was
-    # engaged. Scope and window findings ride back as warnings; stop-work refuses.
+    # engaged. All three gates can refuse the claim.
     # This read does not weaken the claim race below: the conditional UPDATE is
     # still what arbitrates between two runners.
     warnings: list[dict] = []
@@ -1272,8 +1283,8 @@ def _claim_job(job_id, request, body, current_user, db, response, *, authorize, 
                 db,
                 engagement,
                 capability=pending.tool_type,
-                targets=_resolve_targets(
-                    pending.program_id, pending.target_source, pending.config or {}, db
+                targets=_job_policy_targets(
+                    pending.program_id, pending.tool_type, pending.target_source, pending.config or {}, db
                 ),
                 now=now,
             )
