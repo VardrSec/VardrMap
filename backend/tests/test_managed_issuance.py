@@ -109,7 +109,7 @@ def create_fixture_schema(engine, *, metadata=None):
 
 
 @pytest.fixture
-def specimen(tmp_path):
+def specimen(tmp_path, monkeypatch):
     engine = create_engine(
         "sqlite:///" + (tmp_path / "fixture.db").as_posix(),
         connect_args={"check_same_thread": False},
@@ -118,6 +118,18 @@ def specimen(tmp_path):
     vector = json.loads((Path(__file__).parent / "fixtures" / "managed-wire-v1.json").read_text())
     wall = [NOW]
     ticks = [0.0]
+
+    class FixtureDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return wall[0].astimezone(tz) if tz is not None else wall[0].replace(tzinfo=None)
+
+    import enforcement
+    from routers import jobs
+
+    monkeypatch.setattr(control, "now", lambda: wall[0].replace(tzinfo=None))
+    monkeypatch.setattr(enforcement, "datetime", FixtureDatetime)
+    monkeypatch.setattr(jobs, "datetime", FixtureDatetime)
     wire = ContractWire(
         "managed-fixture",
         "contract-1",
@@ -611,6 +623,30 @@ def test_cross_engagement_operator_has_no_approval_access(specimen):
         )
     assert denied.value.status_code == 404
     unchanged(s)
+
+
+def test_consume_refuses_an_elapsed_duration_even_with_a_live_lease(specimen):
+    from managed_wire import digest
+
+    s = specimen
+    register(s)
+    issued = claim(s)
+    db = s["db"]
+    contract = db.query(ManagedContract).one()
+    db.get(JobExecution, "job-1").expires_at = (NOW + timedelta(seconds=60)).replace(tzinfo=None)
+    db.commit()
+    s["wall"][0] = NOW + timedelta(seconds=31)
+    s["ticks"][0] = 31.0
+    body = control.ControlRequest(
+        runner_id=RUNNER, origin=ORIGIN, token=issued["execution_control"]["token"]
+    )
+    with pytest.raises(WireRefused, match="live_control_expired_or_stopped"):
+        s["service"].consume(
+            db, s["runner"], job_id="job-1", body=body,
+            contract_id=contract.id, attempt_id=contract.attempt_id,
+            fence=contract.fence, contract_sha256=digest(contract.envelope),
+        )
+    assert not db.query(ManagedContract).one().consumed
 
 
 @pytest.mark.parametrize("outcome", ["completed", "failed", "cancelled", "uncertain"])
