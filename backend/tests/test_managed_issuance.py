@@ -109,7 +109,7 @@ def create_fixture_schema(engine, *, metadata=None):
 
 
 @pytest.fixture
-def specimen(tmp_path, monkeypatch):
+def specimen(tmp_path):
     engine = create_engine(
         "sqlite:///" + (tmp_path / "fixture.db").as_posix(),
         connect_args={"check_same_thread": False},
@@ -127,9 +127,6 @@ def specimen(tmp_path, monkeypatch):
     import enforcement
     from routers import jobs
 
-    monkeypatch.setattr(control, "now", lambda: wall[0].replace(tzinfo=None))
-    monkeypatch.setattr(enforcement, "datetime", FixtureDatetime)
-    monkeypatch.setattr(jobs, "datetime", FixtureDatetime)
     wire = ContractWire(
         "managed-fixture",
         "contract-1",
@@ -146,7 +143,10 @@ def specimen(tmp_path, monkeypatch):
     service = Issuer(ORIGIN, wire, clock=lambda: wall[0], monotonic=lambda: ticks[0])
     owner_request = request(mint_token("owner-1"))
     runner_request = request(KEY)
-    with Session(engine) as db:
+    with Session(engine) as db, pytest.MonkeyPatch.context() as clock_patch:
+        clock_patch.setattr(control, "now", lambda: wall[0].replace(tzinfo=None))
+        clock_patch.setattr(enforcement, "datetime", FixtureDatetime)
+        clock_patch.setattr(jobs, "datetime", FixtureDatetime)
         db.add(User(github_id="owner-1", username="fixture"))
         db.commit()
         db.add_all(
