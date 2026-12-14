@@ -363,6 +363,14 @@ Job and administrative endpoints reject this credential. A host can send
 `X-Contact-Identity: <key_id>:<binding>` on either request. A revoked bearer
 matching that identity receives 410. An unrecognized bearer receives 401.
 
+An active installation can include `X-Contact-Desktop-Link: job-context-v1`
+with the exact `X-Contact-Identity` for its bearer on an ordinary contact
+POST. Map records a five-minute desktop capability lease and returns the
+usual contact response. An ordinary POST without the supported marker or
+matching identity clears the lease. Credential rotation, reconnection, and
+revocation also clear it. Only ordinary contact POSTs can register or renew
+the lease.
+
 **Response**
 ```json
 { "message": "API key revoked" }
@@ -1306,6 +1314,13 @@ List jobs for an engagement, newest first.
 Runner-scoped API keys receive job metadata with an empty `config` on this
 historical list and on job status update responses. Pending-job handoff and
 successful claim still deliver the full config to the Runner executing that job.
+
+When local Jobs status is enabled, the engagement owner's full-scope local
+session can receive `local_context_installations` for owned, pending managed
+Gate jobs with a registered approval. Each entry gives the active contact's
+`binding` and the UTC `observed_at` and `expires_at` timestamps for its desktop
+capability lease. The Jobs link opens the local status helper for the
+selected job.
 
 ### `GET /engagements/{engagement_id}/jobs/{job_id}/local-context/{binding}`
 
