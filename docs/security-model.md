@@ -65,9 +65,7 @@ window before queueing.
 
 **Subdomains require an explicit wildcard.** `acme.com` authorizes only
 `acme.com`. `*.acme.com` authorizes subdomains but not the apex; `*acme.com`
-authorizes both. An earlier version treated a bare domain as covering every name
-beneath it, silently authorizing `internal-admin.acme.com` — precisely the host
-an engagement most often means to exclude.
+authorizes both.
 
 **Exclusions are asymmetric and still cover subdomains implicitly.** Excluding
 `prod.acme.com` also excludes `db.prod.acme.com`. Widening a deny is safe;
@@ -150,7 +148,7 @@ because that is a deliberate operator action with an incident behind it. The
   cancel-requested. The controlled Runner must stop and confirm termination;
   cancellation is not an instantaneous remote kill, especially during disconnection.
   Legacy manual processes are not terminated by the policy check alone.
-- Host suspend/resume is not qualified. Host termination reports remain a trust
+- Host suspend/resume has not been verified. Host termination reports remain a trust
   boundary, not independent OS attestation. Preserve unknown outcomes rather than
   retrying work to clear a status.
 - Managed Full execution supports the reviewed Gate path, not arbitrary unattended

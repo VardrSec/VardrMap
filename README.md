@@ -67,8 +67,8 @@ are not silently converted into that mode. Follow the distribution's
 [managed setup guide](https://github.com/VardrSec/VardrSec/blob/main/docs/local-managed-setup.md).
 
 Active cancellation depends on the controlled Runner and its documented bounds.
-Do not assume instantaneous remote stop during disconnection, or qualified
-execution across host suspend/resume. Preserve uncertain results and reconcile
+Remote stop is not instantaneous during disconnection, and execution across host
+suspend/resume has not been verified. Preserve uncertain results and reconcile
 the original run; never replay unknown execution to clear a status.
 
 When upgrading to claim-bound job result uploads, deploy a Runner version that

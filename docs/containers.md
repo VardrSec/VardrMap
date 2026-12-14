@@ -36,7 +36,8 @@ digests. Browser certificate trust is required; see the
 
 Package security references: [Debian apt status](https://security-tracker.debian.org/tracker/source-package/apt)
 and [zlib DSA-6613-1](https://lists.debian.org/debian-security-announce/2026/msg00532.html).
-Rebuilt image reports must verify the correction; this does not clear other findings.
+These package-version floors do not establish that an image is free of other
+vulnerabilities.
 
 ## Source access
 
