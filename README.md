@@ -16,6 +16,13 @@ This is the **Full** path. It supplies the compatible components, PostgreSQL, lo
 and lifecycle commands. Starting services does not start scans. Source-built
 compatibility does not mean that a Community release has been published.
 
+Full runs Map in Linux containers on tested Windows 11 hosts with Docker Desktop
+and Ubuntu 24.04 amd64 hosts. See the distribution's
+[platform requirements and limits](https://github.com/VardrSec/VardrSec/blob/main/docs/platforms.md).
+Native backend/frontend execution is separate from this containerized installation.
+The distribution selects its own component revisions; this repository's latest
+`main` may be newer than the installed Map revision.
+
 To organize a HackerOne program in Full, sign in, create your first **Bug Bounty**
 engagement, and preview the program’s CSV in **Scope**. You can do this directly
 in the dashboard. Full includes VardrRunner and enrolls installation contact
@@ -47,9 +54,10 @@ prove an API secure. Unsupported and inconclusive cases remain distinct.
 
 ## Authorization and execution
 
-Legacy/manual workflows retain advisory scope and testing-window warnings.
-Those warnings alone do not prevent an operator from sending traffic. Stop-work
-blocks new execution; its legacy policy check alone cannot terminate a local
+Map queue and claim enforce stop-work, recorded testing windows and configured
+target scope. Legacy engagement and authorization status remain advisory. Scope
+checks apply when scope rules exist; these checks do not govern tools invoked
+directly outside Map. The legacy policy check alone cannot terminate a local
 process that is already running.
 
 The supported controlled managed path separately enforces signed authorization,
@@ -59,8 +67,8 @@ are not silently converted into that mode. Follow the distribution's
 [managed setup guide](https://github.com/VardrSec/VardrSec/blob/main/docs/local-managed-setup.md).
 
 Active cancellation depends on the controlled Runner and its documented bounds.
-Do not assume instantaneous remote stop during disconnection, or qualified
-execution across host suspend/resume. Preserve uncertain results and reconcile
+Remote stop is not instantaneous during disconnection, and execution across host
+suspend/resume has not been verified. Preserve uncertain results and reconcile
 the original run; never replay unknown execution to clear a status.
 
 When upgrading to claim-bound job result uploads, deploy a Runner version that

@@ -3,16 +3,16 @@
 This protocol describes managed runtime admission and stop receipts. It is disabled by default
 and requires explicit worker configuration, an existing issuer, operator public
 trust, a separate Map contract-signing key and an existing Runner enrollment.
-Protocol tests do not establish Docker termination or platform acceptance. Use the
+Protocol support alone does not verify process termination on the host. Use the
 distribution’s [managed setup](https://github.com/VardrSec/VardrSec/blob/main/docs/local-managed-setup.md)
 and [support limits](https://github.com/VardrSec/VardrSec/blob/main/docs/limitations.md)
-for the installed workflow and platform qualification.
+for the installed workflow and platform-specific limits.
 
 Omitting `max_attempts` retains the one-attempt v1 protocol below. Explicit v2
 sequencing selects the finite v2 protocol. Explicit persistent mode selects v3.
-Neither selection itself establishes native descendant-drain or installed worker
-acceptance. The finite contracts below remain supported; they are not the only
-runtime mode.
+Selecting a protocol version does not verify descendant termination or the
+installed worker's behavior. The finite contracts below remain supported; they
+are not the only runtime mode.
 
 ## Persistent admission (v3)
 

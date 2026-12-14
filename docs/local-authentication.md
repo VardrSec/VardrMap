@@ -32,8 +32,8 @@ bootstrap route, registration endpoint or startup bootstrap is provided.
 
 The account owns its personal organization/workspace. It is not a global superuser
 and cannot access existing GitHub-owned engagements without the existing grants.
-The first slice manages one initial local account; account invitations/linking or
-additional local-account administration require separate implementation.
+Local bootstrap creates one initial local account. Invitations, account linking
+and administration of additional local accounts are not implemented.
 
 ## HTTPS, sessions and CSRF
 
@@ -94,7 +94,6 @@ initial account, manage its password in Settings, and use Sign out to revoke the
 server session. Reloads retain a valid local session without exposing a bearer
 token to JavaScript; expiry returns the browser to sign-in on the next API request.
 Existing GitHub deployments retain their provider and API behavior by default.
-No deployment, image publication or release is performed by these changes.
 
 The selected method is remembered in tab-local site storage, scoped to the API
 address. Only the method name is stored, never a password or session token. A new
@@ -106,5 +105,5 @@ keeps the tab signed out even if another provider's cookie remains. Site storage
 must be allowed to retain this choice. New tabs independently restore a method.
 
 If methods cannot load, the login screen provides startup/certificate/backend
-update guidance and a retry action. See the local HTTPS acceptance gate
-before advertising a complete Community installation.
+update guidance and a retry action. For certificate trust and host requirements,
+follow the distribution's [installation guide](https://github.com/VardrSec/VardrSec/blob/main/docs/installation.md).
