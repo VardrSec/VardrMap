@@ -27,9 +27,11 @@ Dockerfiles do not change the hosted GitHub default. The VardrSec Compose exampl
 explicitly selects local authentication and provides HTTPS and persistence.
 
 Build contexts use allowlists to exclude local environment files, databases,
-dependency caches and test artifacts. These source builds are development images;
-image publication, immutable application release digests, trusted browser setup
-and distribution acceptance remain separate steps. See the
+dependency caches and test artifacts. These Dockerfiles build Linux component
+images from source. Use the distribution's pinned revisions and installation
+guide for deployment on its [tested host platforms](https://github.com/VardrSec/VardrSec/blob/main/docs/platforms.md).
+A source build does not establish published application images or release
+digests. Browser certificate trust is required; see the
 [local HTTPS requirements](local-authentication.md).
 
 Package security references: [Debian apt status](https://security-tracker.debian.org/tracker/source-package/apt)

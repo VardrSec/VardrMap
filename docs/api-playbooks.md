@@ -15,8 +15,10 @@ execution wizard or a mutable coverage checklist.
 
 Choose an engagement, record the client and written authorization, review the
 testing window and permitted targets, and check stop-work. Policy warnings are
-advisory; the operator decides whether the planned traffic is permitted. An
-active stop-work prevents starting jobs.
+advisory for legacy engagement and authorization status. Map queue and claim
+enforce stop-work, recorded testing windows and configured target scope. The
+operator remains responsible for permission to send the planned traffic,
+including tools invoked directly outside Map.
 
 Use dedicated identities and objects whose intended access you know. Store
 credential references (`value_env` / `value_keychain`), not token values, in Map.

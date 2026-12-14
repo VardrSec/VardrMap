@@ -10,7 +10,7 @@ to the operator.
 
 | # | Threat | Control | Status |
 |---|---|---|---|
-| T1 | Testing outside authorization (expired window, revoked, out of scope) | Legacy policy warnings; managed execution requires current approved authority. Stop-work refuses. | Separate legacy and managed boundaries — see below |
+| T1 | Testing outside authorization (expired window, revoked, out of scope) | Queue/claim enforce recorded windows, configured scope and stop-work; managed execution additionally requires current approved authority. | Legacy status warnings and managed authority remain separate — see below |
 | T2 | Cross-tenant read of another user's engagement | `get_engagement_or_404` → 404, never 403 | Implemented |
 | T3 | Secrets leaking into findings, evidence, logs, reports | Centralized redaction | Implemented; see limitations below |
 | T4 | SSRF via webhook or scan target | Resolve, reject unsafe addresses and pin webhook connections to approved IPs | Implemented (webhooks) |
@@ -19,11 +19,14 @@ to the operator.
 | T7 | Denial of service against a client | Per-job limits plus configured engagement target/duration allocations and owned concurrency reservations | Implemented for budgeted execution; not a universal process counter |
 | T8 | Prompt injection into AI triage | Heuristic redaction before provider calls; AI returns drafts, not execution authority | Implemented; see limitations below |
 
-## Legacy scope warnings and managed authorization
+<a id="legacy-scope-warnings-and-managed-authorization"></a>
 
-Legacy manual jobs report policy warnings for authorization, testing-window and
-scope mismatches; the operator remains responsible for permitted traffic.
-Stop-work refuses execution rather than returning a warning.
+## Legacy job policy and managed authorization
+
+Map queue and claim enforce stop-work, recorded testing windows and configured
+target scope. Legacy engagement and authorization status remain advisory; the
+operator remains responsible for permitted traffic. These API checks do not
+govern tools invoked directly outside Map.
 
 Managed jobs have a separate enforced boundary. They require an operator-approved
 plan and current authorization, enrollment and contract bindings. Missing or stale
@@ -36,24 +39,27 @@ These controls do not silently change the legacy manual-job policy.
 
 ### Legacy scope policy
 
-Implemented in `backend/policy.py` as a pure function returning a typed
-`PolicyDecision` with a stable reason code. `backend/enforcement.py` adapts it to
-the ORM and returns the decision; only `stop_work_active` is converted into a
-`403`. Warnings are returned to the caller and **not** written to `audit_logs` —
-a scope finding is information for the operator, not a security event filed
-against them.
+Implemented in `backend/policy.py` as pure functions returning a typed
+`PolicyDecision` with a stable reason code. `backend/enforcement.py` adapts these
+checks to the stored engagement, authorization and scope. Window and scope gates
+still run when engagement or authorization status produces a warning. Warnings
+are returned to the caller and **not** written to `audit_logs`.
 
-| Reason code | Warns when |
-|---|---|
-| `engagement_not_active` | `engagement_status` is not `active` |
-| `authorization_missing` | Non-bounty engagement with no authorization record |
-| `authorization_not_active` | Authorization status is not `active` |
-| `outside_testing_window` | Now is before `window_start` or at or after `window_end` |
-| `stop_work_active` | The engagement's stop-work switch is engaged — **refuses with `403`, does not warn** |
-| `target_out_of_scope` | No in-scope rule matches the target |
-| `target_excluded` | An explicit exclusion matches |
-| `scope_ambiguous` | Target matches both include and exclude at equal specificity |
-| `capability_prohibited` | The requested tool is not permitted by the authorization |
+| Reason code | Condition | Legacy queue/claim behavior |
+|---|---|---|
+| `engagement_not_active` | `engagement_status` is not `active` | Warning |
+| `authorization_missing` | Non-bounty engagement with no authorization record | Warning |
+| `authorization_not_active` | Authorization status is not `active` | Warning |
+| `outside_testing_window` | Now is before `window_start` or at or after `window_end` | Refuses with `403` |
+| `stop_work_active` | The engagement's stop-work switch is engaged | Refuses with `403` |
+| `target_out_of_scope` | No configured in-scope rule matches the target | Refuses with `403` |
+| `target_excluded` | A configured exclusion matches | Refuses with `403` |
+| `scope_ambiguous` | Target cannot be resolved to a host, IP or URL | Refuses with `403` when scope rules exist |
+
+Legacy scope checks apply only when scope rules exist. An engagement without
+scope rules has no target-scope gate; an authorization with neither window bound
+has no legacy testing-window limit. Record the actual permitted targets and
+window before queueing.
 
 ### Scope matching rules
 
@@ -72,11 +78,10 @@ widening an allow is not.
 `/v1/administrator`.
 
 **Exclusions always beat inclusions.** When a target matches both, the result is
-a warning — never "most specific wins", because an operator who wrote an
-exclusion meant it.
+a refusal, because an operator who wrote an exclusion meant it.
 
-**Ambiguity warns.** A target that cannot be resolved to a decision is flagged
-rather than passed over silently.
+**Ambiguity refuses.** With configured scope, a target that cannot be resolved
+is refused rather than passed over silently.
 
 ### Two evaluation points
 
@@ -85,9 +90,8 @@ required — a job queued inside the window may be claimed an hour after it clos
 `POST /jobs/{id}/claim` is the only route into `running`: `PATCH /jobs/{id}`
 refuses that transition, so there is no second route to evaluate.
 
-Evaluating at claim means the warning reflects the state at the moment work
-actually starts, and it means stop-work engaged after queueing still halts the
-job rather than applying only to future ones.
+Evaluating at claim rechecks the current scope and window before work starts.
+Stop-work engaged after queueing still refuses the claim.
 
 Legacy result reporting is not refused solely because the testing window has
 closed or stop-work is engaged. Controlled and managed completion have additional
@@ -131,8 +135,7 @@ audience and issuer are verified. Wrong-user resources remain 404.
 `audit_logs` deliberately carries no foreign keys so records survive deletion of
 the user or engagement they describe.
 
-Scope warnings are **not** audited — they are advice to the operator, not a
-finding against them. Stop-work engage/release is audited (`action="stop_work"`),
+Legacy policy warnings are **not** audited. Stop-work engage/release is audited (`action="stop_work"`),
 because that is a deliberate operator action with an incident behind it. The
 `reason` and `detail` columns remain on the table, unused by the warning path.
 

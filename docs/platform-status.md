@@ -50,7 +50,7 @@ Settings and the Jobs link; apply the matching backend before the frontend.
 No database migration or new environment variable is required. Map owns the
 readiness interface and presentation. Operational diagnosis stays in Runner;
 Compose lifecycle stays in VardrSec; Gate remains the authorization-testing engine.
-Full doctor reports, release manifest compatibility and fresh-host/tool/network
-acceptance are separate from these status observations. See the distribution’s
+Installation health, component-version compatibility and successful tool/network
+execution are separate from these status observations. See the distribution’s
 [installation guide](https://github.com/VardrSec/VardrSec/blob/main/docs/installation.md)
 and [support limits](https://github.com/VardrSec/VardrSec/blob/main/docs/limitations.md).
