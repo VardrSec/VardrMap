@@ -6,7 +6,7 @@ import asyncio
 import json
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
@@ -83,6 +83,23 @@ def get_program_scope(
     in_scope  = [{"id": i.id, "value": i.value, "kind": i.kind, "notes": i.notes} for i in items if i.scope_type == "in"]
     out_scope = [{"id": i.id, "value": i.value, "kind": i.kind, "notes": i.notes} for i in items if i.scope_type == "out"]
     return {"in": in_scope, "out": out_scope}
+
+
+@router.get("/runner/engagements/{program_id}/recon")
+def get_program_recon(
+    program_id: str,
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    status_code: int | None = None,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Runner-readable recon selection; delegated tokens are query-bound in resolve()."""
+    from routers.recon import get_recon
+
+    return get_recon(program_id, limit=limit, offset=offset, search=None,
+                     status_code=status_code, job_id=None, source=None,
+                     current_user=current_user, db=db)
 
 
 @router.post("/runner/heartbeat")

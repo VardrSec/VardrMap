@@ -1547,7 +1547,13 @@ def test_cookie_csrf_preflight_allows_only_configured_origins(local_setup):
     assert "access-control-allow-origin" not in response.headers
 
 
-def test_dashboard_authority_is_separate_single_use_and_job_scoped(local_setup, monkeypatch):
+@pytest.mark.parametrize("tool,scope,kind,options,target", [
+    ("httpx", "example.test", "domain", {}, "example.test"),
+    ("subfinder", "*.example.test", "domain", {}, "example.test"),
+    ("ffuf", "https://example.test", "url", {"wordlist": "common"}, "https://example.test"),
+])
+def test_dashboard_authority_is_separate_single_use_and_job_scoped(
+        local_setup, monkeypatch, tool, scope, kind, options, target):
     from models import DashboardRunAuthority, ScopeItem
 
     client, sessions = local_setup
@@ -1563,10 +1569,10 @@ def test_dashboard_authority_is_separate_single_use_and_job_scoped(local_setup, 
         db.add_all([Engagement(id=eng, name="Dashboard fixture", owner_github_id=owner), contact])
         db.commit()
         contact_id = contact.id
-        db.add(ScopeItem(program_id=eng, value="example.test", kind="domain", scope_type="in"))
+        db.add(ScopeItem(program_id=eng, value=scope, kind=kind, scope_type="in"))
         for selected in (job, sibling):
             db.add(ScanJob(id=selected, program_id=eng, owner_github_id=owner,
-                           status="pending", tool_type="httpx", target_source="scope"))
+                           status="pending", tool_type=tool, target_source="scope", config=options))
         db.commit()
     root = f"/engagements/{eng}/jobs/{job}"
     host = {"Authorization": "Bearer " + contact_token, "X-Contact-Identity": f"{contact_id}:{binding}"}
@@ -1578,7 +1584,7 @@ def test_dashboard_authority_is_separate_single_use_and_job_scoped(local_setup, 
     assert client.post(dispatch, headers=host).json() == {"launch": None}
     rows = client.get(f"/engagements/{eng}/jobs").json()["jobs"]
     selected = next(row for row in rows if row["id"] == job)
-    assert selected["dashboard_run_target"] == "example.test"
+    assert selected["dashboard_run_target"] == target
     assert client.post(root + "/dashboard-run", headers=csrf, json=payload).status_code == 409
     payload["snapshot_hash"] = selected["dashboard_run_digest"]
     assert client.post(root + "/dashboard-run", json=payload).status_code == 403
@@ -1598,15 +1604,17 @@ def test_dashboard_authority_is_separate_single_use_and_job_scoped(local_setup, 
     path = root + "/ordinary-launch/" + binding
     params = {"requested_at": launch["requested_at"]}
     preview = client.get(path, headers=delegated, params=params)
-    assert preview.is_success and preview.json()["dashboard_authority"] == "dashboard-httpx/1"
-    assert preview.json()["dashboard_target"] == "example.test"
+    assert preview.is_success and preview.json()["dashboard_authority"] == "dashboard-tools/2"
+    assert preview.json()["dashboard_target"] == target
     assert client.get("/jobs/pending", headers=delegated).status_code == 404
     assert client.post(f"/jobs/{sibling}/claim", headers=delegated).status_code == 404
     assert client.post(f"/jobs/{job}/claim", headers=delegated).status_code == 404
     assert client.post(path, headers=delegated, params=params).status_code == 404
     assert client.get(path.replace(job, sibling), headers=delegated, params=params).status_code == 404
     with sessions() as db:
-        db.query(ScopeItem).filter_by(program_id=eng).update({"value": "changed.test"})
+        changed_scope = ("*.changed.test" if tool == "subfinder" else
+                         "https://changed.test" if tool == "ffuf" else "changed.test")
+        db.query(ScopeItem).filter_by(program_id=eng).update({"value": changed_scope})
         db.commit()
     assert client.get(path, headers=delegated, params=params).status_code == 404
 
@@ -1635,3 +1643,159 @@ def test_dashboard_authority_is_separate_single_use_and_job_scoped(local_setup, 
     with sessions() as db:
         assert db.get(ScanJob, job).status == "pending"
         assert db.get(ScanJob, sibling).status == "running"
+
+
+@pytest.mark.parametrize("tool,scope,kind,config,target", [
+    ("httpx", "example.test", "domain", {"rate": 5}, "example.test"),
+    ("nuclei", "example.test", "domain", {"severity": "low"}, "example.test"),
+    ("nmap", "example.test", "domain", {"top_ports": 10}, "example.test"),
+    ("dnsx", "example.test", "domain", {}, "example.test"),
+    ("naabu", "example.test", "domain", {}, "example.test"),
+    ("katana", "https://example.test/", "url", {"depth": 1}, "https://example.test/"),
+    ("dalfox", "https://example.test/?id=1", "url", {}, "https://example.test/?id=1"),
+    ("subfinder", "*.example.test", "domain", {}, "example.test"),
+    ("gau", "*.example.test", "domain", {}, "example.test"),
+    ("ffuf", "https://example.test", "url", {"wordlist": "common"}, "https://example.test"),
+])
+def test_dashboard_snapshot_binds_each_tool_and_config(local_setup, monkeypatch,
+                                                      tool, scope, kind, config, target):
+    from models import ScopeItem
+    import dashboard_run_authority as authority
+
+    _, sessions = local_setup
+    owner = initialize(sessions)
+    eng, job_id = str(uuid.uuid4()), str(uuid.uuid4())
+    with sessions() as db:
+        engagement = Engagement(id=eng, name="Selected tool", owner_github_id=owner)
+        job = ScanJob(id=job_id, program_id=eng, owner_github_id=owner,
+                      status="pending", tool_type=tool, target_source="scope", config=config)
+        db.add_all([engagement, ScopeItem(program_id=eng, value=scope,
+                                          kind=kind, scope_type="in"), job])
+        db.commit()
+        first, observed = authority.snapshot(db, job, engagement)
+        assert observed == target
+        job.config = {**config, "timeout": 30}
+        db.commit()
+        changed, _ = authority.snapshot(db, job, engagement)
+        assert changed != first
+
+
+def test_dashboard_gate_snapshot_binds_saved_case(local_setup):
+    from models import AuthorizationTestCase, ScopeItem
+    import dashboard_run_authority as authority
+
+    _, sessions = local_setup
+    owner = initialize(sessions)
+    eng, job_id, case_id = (str(uuid.uuid4()) for _ in range(3))
+    url = "https://api.example.test/objects/1"
+    with sessions() as db:
+        engagement = Engagement(id=eng, name="Gate selection", owner_github_id=owner)
+        job = ScanJob(id=job_id, program_id=eng, owner_github_id=owner,
+                      status="pending", tool_type="vardrgate_api_test", target_source="scope",
+                      config={"test_case_id": case_id})
+        case = AuthorizationTestCase(id=case_id, program_id=eng, owner_github_id=owner,
+                                     name="Selected case", spec={"id": "case", "request": {"url": url},
+                                                                   "setup": [{"request": {"url": "https://api.example.test/prep"}}]})
+        db.add_all([engagement, job, case, ScopeItem(program_id=eng, value="api.example.test",
+                                                    kind="domain", scope_type="in")])
+        db.commit()
+        digest, target = authority.snapshot(db, job, engagement)
+        assert target == url
+        case.spec = {"id": "revised", "request": {"url": url}}
+        db.commit()
+        assert authority.snapshot(db, job, engagement)[0] != digest
+
+
+def test_dashboard_recon_selection_is_ordered_scoped_and_bound(local_setup):
+    from models import ReconItem, ScopeItem
+    import dashboard_run_authority as authority
+
+    _, sessions = local_setup
+    owner = initialize(sessions)
+    eng, job_id = str(uuid.uuid4()), str(uuid.uuid4())
+    with sessions() as db:
+        engagement = Engagement(id=eng, name="Recon selection", owner_github_id=owner)
+        job = ScanJob(id=job_id, program_id=eng, owner_github_id=owner,
+                      status="pending", tool_type="nuclei", target_source="recon", config={})
+        db.add_all([engagement, job, ScopeItem(program_id=eng, value="*.example.test",
+                                              kind="domain", scope_type="in"),
+                    ReconItem(id="b", program_id=eng, url="https://b.example.test/", status_code=200),
+                    ReconItem(id="a", program_id=eng, url="https://a.example.test/", status_code=200)])
+        db.commit()
+        digest, targets = authority.snapshot(db, job, engagement)
+        assert targets == ["https://a.example.test/", "https://b.example.test/"]
+        db.get(ReconItem, "a").url = "https://changed.example.test/"
+        db.commit()
+        assert authority.snapshot(db, job, engagement)[0] != digest
+        db.get(ReconItem, "a").url = "https://outside.test/"
+        db.commit()
+        with pytest.raises(Exception) as refusal:
+            authority.snapshot(db, job, engagement)
+        assert getattr(refusal.value, "status_code", None) == 409
+
+
+def test_dashboard_recon_grant_reads_only_selected_page(local_setup, monkeypatch):
+    from models import ReconItem, ScopeItem
+
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    assert login(client).is_success
+    eng, job_id = str(uuid.uuid4()), str(uuid.uuid4())
+    binding = "a" * 64
+    token = "vmct_" + secrets.token_urlsafe(32)
+    with sessions() as db:
+        contact = ApiKey(github_id=owner, scope="contact", installation_binding=binding,
+                         key_hash=hashlib.sha256(token.encode()).hexdigest())
+        db.add_all([Engagement(id=eng, name="Recon launch", owner_github_id=owner), contact])
+        db.commit()
+        contact_id = contact.id
+        db.add_all([ScopeItem(program_id=eng, value="*.example.test", kind="domain", scope_type="in"),
+                    ReconItem(program_id=eng, url="https://a.example.test/", status_code=200),
+                    ScanJob(id=job_id, program_id=eng, owner_github_id=owner,
+                            status="pending", tool_type="nuclei", target_source="recon", config={})])
+        db.commit()
+    monkeypatch.setenv("VARDRMAP_DASHBOARD_RUN_AUTHORITY", "1")
+    host = {"Authorization": "Bearer " + token, "X-Contact-Identity": f"{contact_id}:{binding}"}
+    assert client.post("/installation/dashboard-run/next", headers=host).json() == {"launch": None}
+    selected = client.get(f"/engagements/{eng}/jobs").json()["jobs"][0]
+    assert selected["dashboard_run_target"] == "1 selected target(s)"
+    root = f"/engagements/{eng}/jobs/{job_id}"
+    assert client.post(root + "/dashboard-run", headers=csrf_headers(client), json={
+        "binding": binding, "snapshot_hash": selected["dashboard_run_digest"],
+    }).is_success
+    launch = client.post("/installation/dashboard-run/next", headers=host).json()["launch"]
+    delegated = {"Authorization": "Bearer " + launch["key"]}
+    preview = client.get(root + "/ordinary-launch/" + binding, headers=delegated,
+                         params={"requested_at": launch["requested_at"]})
+    assert preview.json()["dashboard_targets"] == ["https://a.example.test/"]
+    assert client.get(f"/engagements/{eng}/scope", headers=delegated).is_success
+    assert client.get(f"/runner/engagements/{eng}/recon", headers=delegated,
+                      params={"limit": 100, "offset": 0}).is_success
+    assert client.get(f"/runner/engagements/{eng}/recon", headers=delegated,
+                      params={"limit": 500, "offset": 0}).status_code == 404
+    assert client.get(f"/engagements/{eng}/recon", headers=delegated).status_code == 404
+    assert client.get(f"/engagements/{eng}", headers=delegated).status_code == 404
+
+
+def test_dashboard_multiple_scope_targets_bind_exact_selection(local_setup):
+    from models import ScopeItem
+    import dashboard_run_authority as authority
+
+    _, sessions = local_setup
+    owner = initialize(sessions)
+    eng, job_id = str(uuid.uuid4()), str(uuid.uuid4())
+    with sessions() as db:
+        engagement = Engagement(id=eng, name="Several hosts", owner_github_id=owner)
+        job = ScanJob(id=job_id, program_id=eng, owner_github_id=owner,
+                      status="pending", tool_type="httpx", target_source="scope", config={})
+        db.add_all([engagement, job,
+                    ScopeItem(program_id=eng, value="a.example.test", kind="domain", scope_type="in"),
+                    ScopeItem(program_id=eng, value="b.example.test", kind="domain", scope_type="in")])
+        db.commit()
+        digest, targets = authority.snapshot(db, job, engagement)
+        assert set(targets) == {"a.example.test", "b.example.test"}
+        db.add(ScopeItem(program_id=eng, value="b.example.test", kind="domain", scope_type="out"))
+        db.commit()
+        with pytest.raises(Exception) as refusal:
+            authority.snapshot(db, job, engagement)
+        assert getattr(refusal.value, "status_code", None) == 409

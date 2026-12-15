@@ -816,7 +816,8 @@ def list_jobs(
     owner = current_user["github_id"]
     if (current_user.get("auth_method") == "local" and current_user.get("scope") == "full"
             and engagement.owner_github_id == owner):
-        owned = [(job, item) for job, item in zip(jobs, serialized) if job.owner_github_id == owner and _requestable_tool(job)]
+        owned = [(job, item) for job, item in zip(jobs, serialized) if job.owner_github_id == owner
+                 and (_requestable_tool(job) or (dashboard_authority.enabled() and job.tool_type in dashboard_authority.TOOLS))]
         if owned:
             requested = {
                 job_id: (record_id, timestamp)
@@ -840,7 +841,9 @@ def list_jobs(
                             else "dispatched" if grant.redeemed_at is not None
                             else "authorized" if grant.start_expires_at > control.now() else "expired"
                         )
-                    elif dashboard_installations and _ordinary_reviewable(job):
+                    elif dashboard_installations and (job.status == "pending" and job.started_at is None
+                                                      and not job.authorization_contract_required
+                                                      and not job.managed_approval_id):
                         try:
                             snapshot_hash, target = dashboard_authority.snapshot(db, job, engagement)
                         except HTTPException:
@@ -848,7 +851,9 @@ def list_jobs(
                         else:
                             item["dashboard_run_installations"] = dashboard_installations
                             item["dashboard_run_digest"] = snapshot_hash
-                            item["dashboard_run_target"] = target
+                            item["dashboard_run_target"] = (
+                                f"{len(target)} selected target(s)" if isinstance(target, list) else target
+                            )
                 if job.id in requested:
                     item["run_request_id"], timestamp = requested[job.id]
                     item["run_requested_at"] = timestamp.replace(tzinfo=timezone.utc).isoformat()
@@ -968,7 +973,7 @@ def ordinary_launch_preview(
     control.no_store(response)
     filters = _ordinary_launch_filters(program_id, job_id, binding, requested_at, current_user)
     job = db.query(ScanJob).filter(*filters).one_or_none()
-    if job is None or not _ordinary_reviewable(job):
+    if job is None or not (_ordinary_reviewable(job) or current_user.get("dashboard_job_id") == job_id):
         raise HTTPException(404, "Run request unavailable", headers={"Cache-Control": "no-store"})
     if job.depends_on and not db.query(ScanJob.id).filter_by(
         id=job.depends_on, program_id=program_id, status="done",
@@ -986,7 +991,10 @@ def ordinary_launch_preview(
         grant = db.get(DashboardRunAuthority, job_id)
         _, target = dashboard_authority.validate_start(db, grant)
         result["dashboard_authority"] = dashboard_authority.PROFILE
-        result["dashboard_target"] = target
+        if isinstance(target, list):
+            result["dashboard_targets"] = target
+        else:
+            result["dashboard_target"] = target
     return result
 
 
@@ -1299,7 +1307,8 @@ def _claim_job(job_id, request, body, current_user, db, response, *, authorize, 
         if body is None or selected_run is None or pending is None or job_id != current_user["dashboard_job_id"]:
             raise dashboard_authority.unavailable()
         dashboard_authority.validate_start(db, db.get(DashboardRunAuthority, job_id), lock=True)
-    if exact_filters and (pending is None or not _ordinary_reviewable(pending)
+    if exact_filters and (pending is None or not (_ordinary_reviewable(pending)
+                          or current_user.get("dashboard_job_id") == job_id)
                           or db.query(ScanJob.id).filter(*exact_filters).scalar() is None):
         raise HTTPException(404, "Run request unavailable", headers={"Cache-Control": "no-store"})
     if pending is not None:

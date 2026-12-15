@@ -8,17 +8,22 @@ import json
 import os
 import re
 from datetime import timedelta
+from urllib.parse import urlparse
 
 from fastapi import HTTPException
 
 import enforcement
 import execution_control as control
 import policy
-from models import ApiKey, DashboardRunAuthority, Engagement, LocalSession, ScanJob
+from models import ApiKey, AuthorizationTestCase, DashboardRunAuthority, Engagement, LocalSession, ReconItem, ScanJob
+from target_budget import case_requests
 
-PROFILE = "dashboard-httpx/1"
+PROFILE = "dashboard-tools/2"
 START_SECONDS = 120
-# Pilot is intentionally bounded; other tool profiles need their own validation.
+# Only tools with a selected-job handler and a deterministic target are eligible.
+TOOLS = frozenset({"httpx", "nuclei", "nmap", "subfinder", "dnsx", "naabu", "katana", "gau", "ffuf", "dalfox", "vardrgate_api_test"})
+HOST_TOOLS = frozenset({"dnsx", "naabu", "nmap"})
+DOMAIN = re.compile(r"(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}")
 TOKEN_PREFIX = "vmap_dashboard_"
 
 
@@ -48,29 +53,109 @@ def active_session(db, grant):
     )
 
 
+def selected_targets(raw, job, candidate):
+    """Mirror handler target normalization and refuse scope changes that broaden it."""
+    if len(raw) > 500:
+        raise HTTPException(409, "Dashboard selection exceeds the 500 target limit")
+    targets = []
+    for value in raw:
+        if not isinstance(value, str) or not value or len(value) > 2048 or any(c.isspace() or ord(c) < 32 for c in value):
+            raise HTTPException(409, "Recon target cannot be used for a dashboard run")
+        if "://" in value:
+            parsed_url = urlparse(value)
+            if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname or parsed_url.username or parsed_url.password:
+                raise HTTPException(409, "Selected target is not a valid HTTP URL")
+        if job.tool_type in HOST_TOOLS:
+            stripped = value.strip()
+            resolved = (urlparse(stripped).hostname or stripped) if "://" in stripped else stripped.split("/")[0].split(":")[0]
+        elif job.tool_type == "ffuf":
+            stripped = value.strip().rstrip("/")
+            if not stripped or "*" in stripped:
+                raise HTTPException(409, "Recon target cannot be used for ffuf")
+            if "://" not in stripped:
+                stripped = "https://" + stripped
+            parsed = urlparse(stripped)
+            try:
+                port = parsed.port
+            except ValueError:
+                raise HTTPException(409, "Recon target has an invalid port") from None
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+                raise HTTPException(409, "Recon target cannot be used for ffuf")
+            host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
+            resolved = f"{parsed.scheme}://{host}:{port}" if port else f"{parsed.scheme}://{host}"
+        else:
+            resolved = value.strip()
+        if resolved and resolved not in targets:
+            targets.append(resolved)
+        if not policy.evaluate_scope(candidate, value).allowed or not policy.evaluate_scope(candidate, resolved).allowed:
+            raise HTTPException(409, "Recon selection includes a target outside scope")
+    if not targets:
+        raise HTTPException(409, "No targets are available for this dashboard run")
+    return targets
+
+
+def recon_targets(db, job, candidate):
+    """Resolve exactly the rows and order returned by the Runner recon endpoint."""
+    config = job.config or {}
+    limit = config.get("limit", 100)
+    if type(limit) is not int or not 1 <= limit <= 500:
+        raise HTTPException(409, "Dashboard recon selection exceeds the 500 target limit")
+    rows = db.query(ReconItem).filter_by(program_id=job.program_id)
+    if config.get("status_code") is not None:
+        rows = rows.filter(ReconItem.status_code == config["status_code"])
+    rows = rows.order_by(ReconItem.status_code.is_(None), ReconItem.id).limit(limit).all()
+    return selected_targets([row.url or row.host for row in rows if row.url or row.host], job, candidate)
+
+
 def snapshot(db, job, engagement):
-    """Conservative initial profile: one concrete hostname, no custom options."""
+    """Bind the selected tool, its saved options, and its exact resolved target."""
     if (engagement.max_request_rate is not None or engagement.concurrency_limit is not None
             or engagement.target_limit is not None or engagement.duration_limit is not None
-            or job.tool_type != "httpx" or job.target_source != "scope" or job.config
+            or job.tool_type not in TOOLS or job.target_source not in {"scope", "recon"}
             or job.authorization_contract_required or job.managed_approval_id
             or job.depends_on or job.owner_github_id != engagement.owner_github_id):
-        raise HTTPException(409, "Job is outside the dashboard execution pilot")
+        raise HTTPException(409, "Job is outside the dashboard execution profile")
     candidate = enforcement.build_input(engagement, job.tool_type, db)
     if not policy.evaluate_engagement(candidate).allowed:
         raise HTTPException(403, "Current engagement authorization required")
     if policy.evaluate_window(candidate) is not None:
         raise HTTPException(403, "Current testing window required")
-    targets = sorted({r.value for r in candidate.scope_rules if not r.excluded})
-    if (len(targets) != 1 or any(r.excluded or r.kind != "domain" for r in candidate.scope_rules)
-            or not re.fullmatch(
-        r"(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}", targets[0]
-    ) or not policy.evaluate_scope(candidate, targets[0]).allowed):
-        raise HTTPException(409, "Pilot requires exactly one permitted hostname")
+    rules = candidate.scope_rules
+    case_spec = None
+    if job.tool_type in {"subfinder", "gau"}:
+        if (not rules or len(rules) > 500 or any(r.excluded or r.kind != "domain"
+                                              or not r.value.startswith("*.")
+                                              or not DOMAIN.fullmatch(r.value[2:]) for r in rules)):
+            raise HTTPException(409, "Tool requires wildcard domains without exclusions")
+        seeds = list(dict.fromkeys(r.value[2:] for r in rules))
+        target = seeds[0] if len(seeds) == 1 else seeds
+    elif job.tool_type == "vardrgate_api_test":
+        case = db.query(AuthorizationTestCase).filter_by(
+            id=(job.config or {}).get("test_case_id"), program_id=engagement.id,
+        ).first()
+        if case is None:
+            raise HTTPException(409, "Selected test case unavailable")
+        case_spec = case.spec
+        try:
+            urls = [request["url"] for request in case_requests(case_spec)]
+        except (KeyError, TypeError, AttributeError):
+            raise HTTPException(409, "Selected test case has invalid targets") from None
+        if (not urls or any(not isinstance(url, str) or not policy.evaluate_scope(candidate, url).allowed
+                            for url in urls)):
+            raise HTTPException(409, "Selected test case has targets outside scope")
+        target = urls[0]
+    else:
+        if job.target_source == "recon":
+            targets = recon_targets(db, job, candidate)
+        else:
+            raw = [r.value for r in rules if not r.excluded and not r.value.startswith(("*.", "*"))]
+            targets = selected_targets(raw, job, candidate)
+        target = targets if job.target_source == "recon" or len(targets) != 1 else targets[0]
     auth = candidate.authorization
     payload = {
         "profile": PROFILE, "job": job.id, "engagement": engagement.id,
-        "owner": job.owner_github_id, "target": targets[0],
+        "owner": job.owner_github_id, "tool": job.tool_type, "source": job.target_source, "config": job.config or {},
+        "case_spec": case_spec, "target": target,
         "rules": sorted((r.value, r.kind, r.excluded) for r in candidate.scope_rules),
         "engagement_status": candidate.engagement_status,
         "engagement_type": candidate.engagement_type,
@@ -81,7 +166,7 @@ def snapshot(db, job, engagement):
             sorted(auth.permitted_capabilities),
         ],
     }
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest(), targets[0]
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest(), target
 
 
 def validate_start(db, grant, *, lock=False):
@@ -103,7 +188,10 @@ def validate_start(db, grant, *, lock=False):
     ).populate_existing().first()
     if engagement is None or job is None:
         raise unavailable()
-    digest, target = snapshot(db, job, engagement)
+    try:
+        digest, target = snapshot(db, job, engagement)
+    except HTTPException:
+        raise unavailable() from None
     if digest != grant.snapshot_hash:
         raise unavailable()
     return job, target
@@ -116,6 +204,8 @@ def route_allowed(method, route, params, grant):
     if route == "/engagements/{program_id}/jobs/{job_id}/ordinary-launch/{binding}":
         return method in {"GET", "POST"} and job and eng and params.get("binding") == grant.binding
     if route == "/engagements/{program_id}/scope":
+        return method == "GET" and eng
+    if route == "/runner/engagements/{program_id}/recon":
         return method == "GET" and eng
     if route == "/engagements/{program_id}/imports":
         return method == "POST" and eng
@@ -139,6 +229,15 @@ def resolve(token, request, db):
             or not route_allowed(request.method, getattr(request.scope.get("route"), "path", ""),
                                  request.path_params, grant)):
         raise unavailable()
+    if getattr(request.scope.get("route"), "path", "") == "/runner/engagements/{program_id}/recon":
+        job = db.get(ScanJob, grant.job_id)
+        options = (job.config or {}) if job is not None else {}
+        limit = options.get("limit", 100)
+        expected = {"limit": str(limit), "offset": "0"}
+        if options.get("status_code") is not None:
+            expected["status_code"] = str(options["status_code"])
+        if dict(request.query_params) != expected:
+            raise unavailable()
     return {"github_id": grant.owner_id, "scope": "runner", "dashboard_job_id": grant.job_id}
 
 
