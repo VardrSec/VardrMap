@@ -1551,6 +1551,8 @@ def test_cookie_csrf_preflight_allows_only_configured_origins(local_setup):
     ("httpx", "example.test", "domain", {}, "example.test"),
     ("subfinder", "*.example.test", "domain", {}, "example.test"),
     ("ffuf", "https://example.test", "url", {"wordlist": "common"}, "https://example.test"),
+    ("nuclei", "example.test", "domain", {}, "example.test"),
+    ("nmap", "example.test", "domain", {}, "example.test"),
 ])
 def test_dashboard_authority_is_separate_single_use_and_job_scoped(
         local_setup, monkeypatch, tool, scope, kind, options, target):
@@ -1580,7 +1582,8 @@ def test_dashboard_authority_is_separate_single_use_and_job_scoped(
     payload = {"binding": binding, "snapshot_hash": "0" * 64}
     assert client.post(root + "/dashboard-run", headers=csrf, json=payload).status_code == 404
     monkeypatch.setenv("VARDRMAP_DASHBOARD_RUN_AUTHORITY", "1")
-    assert client.post(root + "/run-request", headers=csrf).is_success
+    run_request = client.post(root + "/run-request", headers=csrf)
+    assert run_request.status_code == (409 if tool in {"nuclei", "nmap"} else 200)
     assert client.post(dispatch, headers=host).json() == {"launch": None}
     rows = client.get(f"/engagements/{eng}/jobs").json()["jobs"]
     selected = next(row for row in rows if row["id"] == job)
@@ -1606,6 +1609,8 @@ def test_dashboard_authority_is_separate_single_use_and_job_scoped(
     preview = client.get(path, headers=delegated, params=params)
     assert preview.is_success and preview.json()["dashboard_authority"] == "dashboard-tools/2"
     assert preview.json()["dashboard_target"] == target
+    assert client.get(f"/runner/engagements/{eng}/recon", headers=delegated,
+                      params={"limit": 100, "offset": 0}).status_code == 404
     assert client.get("/jobs/pending", headers=delegated).status_code == 404
     assert client.post(f"/jobs/{sibling}/claim", headers=delegated).status_code == 404
     assert client.post(f"/jobs/{job}/claim", headers=delegated).status_code == 404

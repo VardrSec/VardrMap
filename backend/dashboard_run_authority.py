@@ -231,7 +231,9 @@ def resolve(token, request, db):
         raise unavailable()
     if getattr(request.scope.get("route"), "path", "") == "/runner/engagements/{program_id}/recon":
         job = db.get(ScanJob, grant.job_id)
-        options = (job.config or {}) if job is not None else {}
+        if job is None or job.target_source != "recon" or job.tool_type in {"subfinder", "gau", "vardrgate_api_test"}:
+            raise unavailable()
+        options = job.config or {}
         limit = options.get("limit", 100)
         expected = {"limit": str(limit), "offset": "0"}
         if options.get("status_code") is not None:
