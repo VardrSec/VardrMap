@@ -32,7 +32,7 @@ export default function Telemetry({ jobs, accent }: { jobs: ScanJobUI[]; accent:
     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <StatTile label="Running" value={running} accent={accent} foot={`${pending} pending in queue`} />
       <StatTile label="Completed" value={done.length} accent="#a6e3a1" foot={`${failed} failed · ${successRate}% success`} />
-      <StatTile label="Results Yielded" value={yielded} accent="#89b4fa" foot="pushed to recon + scan" />
+      <StatTile label="Results Yielded" value={yielded} accent="var(--color-suite-blue)" foot="pushed to recon + scan" />
       <StatTile label="Avg Runtime" value={avg} accent="#f1f5f9" foot={`across ${done.length} completed job${done.length === 1 ? "" : "s"}`} />
     </div>
   );
