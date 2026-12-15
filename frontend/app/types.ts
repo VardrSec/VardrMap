@@ -246,6 +246,10 @@ export type ScanJob = {
   local_review_installations?: string[];
   local_context_installations?: { binding: string; observed_at: string; expires_at: string }[];
   ordinary_review_installations?: ScanJob["local_context_installations"];
+  dashboard_run_installations?: ScanJob["local_context_installations"];
+  dashboard_run_digest?: string;
+  dashboard_run_target?: string;
+  dashboard_run_state?: "authorized" | "dispatched" | "expired" | "held";
   managed_review_disabled?: boolean;
   authorization_contract_required?: boolean;
   id: string; program_id: string; tool_type: string; target_source: string;
@@ -286,6 +290,10 @@ export type ScanJobUI = {
   localReview?: { engagementId: string; installations: string[]; disabled: boolean };
   localContext?: { engagementId: string; installations: LocalContextInstallation[] };
   ordinaryReview?: ScanJobUI["localContext"];
+  dashboardRun?: ScanJobUI["localContext"];
+  dashboardRunDigest?: string;
+  dashboardRunTarget?: string;
+  dashboardRunState?: ScanJob["dashboard_run_state"];
   requiresManagedAuthorization?: boolean;
   managedApproval?: ManagedApprovalObservation;
   runRequestedAt?: string | null;

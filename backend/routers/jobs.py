@@ -12,6 +12,7 @@ from sqlalchemy import exists, or_, text
 from sqlalchemy.orm import Session, aliased, load_only
 
 import assessments
+import dashboard_run_authority as dashboard_authority
 import enforcement
 import execution_control as control
 import job_run_requests
@@ -41,6 +42,7 @@ from models import (
     ApiKey,
     AuditLog,
     AuthorizationTestCase,
+    DashboardRunAuthority,
     Engagement,
     Evidence,
     JobEvent,
@@ -827,7 +829,26 @@ def list_jobs(
             ordinary_installations = []
             if any(job.id in requested and _ordinary_reviewable(job) for job, _ in owned):
                 ordinary_installations = _desktop_context_installations(db, owner, ApiKey.contact_ordinary_review_expires)
+            dashboard_installations = (_desktop_context_installations(db, owner, ApiKey.contact_dashboard_dispatch_expires)
+                                       if dashboard_authority.enabled() else [])
             for job, item in owned:
+                if dashboard_authority.enabled():
+                    grant = db.get(DashboardRunAuthority, job.id)
+                    if grant is not None:
+                        item["dashboard_run_state"] = (
+                            "held" if grant.redeemed_at is not None and job.status == "pending" and grant.start_expires_at <= control.now()
+                            else "dispatched" if grant.redeemed_at is not None
+                            else "authorized" if grant.start_expires_at > control.now() else "expired"
+                        )
+                    elif dashboard_installations and _ordinary_reviewable(job):
+                        try:
+                            snapshot_hash, target = dashboard_authority.snapshot(db, job, engagement)
+                        except HTTPException:
+                            pass
+                        else:
+                            item["dashboard_run_installations"] = dashboard_installations
+                            item["dashboard_run_digest"] = snapshot_hash
+                            item["dashboard_run_target"] = target
                 if job.id in requested:
                     item["run_request_id"], timestamp = requested[job.id]
                     item["run_requested_at"] = timestamp.replace(tzinfo=timezone.utc).isoformat()
@@ -923,7 +944,7 @@ def _ordinary_launch_filters(engagement_id, job_id, binding, requested_at, curre
     contact = exists().where(
         ApiKey.github_id == owner, ApiKey.scope == "contact", ApiKey.installation_binding == binding,
         ApiKey.revoked_at.is_(None), ApiKey.contact_operation.is_(None),
-        ApiKey.contact_ordinary_review_expires > control.now(),
+        *(() if current_user.get("dashboard_job_id") else (ApiKey.contact_ordinary_review_expires > control.now(),)),
     )
     requested = exists().where(
         *job_run_requests.exact_request(job_id, engagement_id, owner),
@@ -960,7 +981,13 @@ def ordinary_launch_preview(
         if case is None:
             raise HTTPException(409, "Run request has no saved case", headers={"Cache-Control": "no-store"})
         specs[job.id] = case.spec
-    return {"request_id": job_run_requests.request_id(job_id), "job": _serialize_with_spec(job, specs)}
+    result = {"request_id": job_run_requests.request_id(job_id), "job": _serialize_with_spec(job, specs)}
+    if current_user.get("dashboard_job_id"):
+        grant = db.get(DashboardRunAuthority, job_id)
+        _, target = dashboard_authority.validate_start(db, grant)
+        result["dashboard_authority"] = dashboard_authority.PROFILE
+        result["dashboard_target"] = target
+    return result
 
 
 @router.post("/engagements/{program_id}/jobs/{job_id}/ordinary-launch/{binding}")
@@ -1268,6 +1295,10 @@ def _claim_job(job_id, request, body, current_user, db, response, *, authorize, 
         )
         .first()
     )
+    if current_user.get("dashboard_job_id"):
+        if body is None or selected_run is None or pending is None or job_id != current_user["dashboard_job_id"]:
+            raise dashboard_authority.unavailable()
+        dashboard_authority.validate_start(db, db.get(DashboardRunAuthority, job_id), lock=True)
     if exact_filters and (pending is None or not _ordinary_reviewable(pending)
                           or db.query(ScanJob.id).filter(*exact_filters).scalar() is None):
         raise HTTPException(404, "Run request unavailable", headers={"Cache-Control": "no-store"})
@@ -1496,6 +1527,10 @@ def refresh_execution(job_id: str, body: control.ControlRequest, request: Reques
     _writable_engagement(job, current_user, db)
     if job.authorization_contract_required or job.managed_approval_id:
         raise HTTPException(409, "managed live control unsupported by legacy adapter")
+    if current_user.get("dashboard_job_id") and execution.state == "active":
+        grant = db.get(DashboardRunAuthority, job_id)
+        if not dashboard_authority.still_current(db, grant, job):
+            execution.state = "cancel_requested"
     if job.engagement.stop_work_at is not None and execution.state == "active":
         execution.state = "cancel_requested"
     if execution.expires_at <= control.now() and execution.state == "active":
@@ -1522,6 +1557,11 @@ def finish_execution(job_id: str, body: control.FinishControl, request: Request,
         if execution.state != body.outcome:
             raise HTTPException(409, "execution already finalized")
         return acknowledgement
+    if body.outcome == "completed" and current_user.get("dashboard_job_id"):
+        if not dashboard_authority.still_current(db, db.get(DashboardRunAuthority, job_id), job):
+            execution.state = "cancel_requested"
+            db.commit()
+            raise HTTPException(409, "Dashboard authorization changed before completion")
     if body.outcome == "completed" and (execution.state != "active" or execution.expires_at <= control.now()
                                         or job.engagement.stop_work_at is not None):
         execution.state = "cancel_requested"

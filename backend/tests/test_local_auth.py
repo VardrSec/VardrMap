@@ -1545,3 +1545,93 @@ def test_cookie_csrf_preflight_allows_only_configured_origins(local_setup):
     response = client.options("/engagements", headers={**headers, "Origin": "https://untrusted.example.test"})
     assert response.status_code == 400
     assert "access-control-allow-origin" not in response.headers
+
+
+def test_dashboard_authority_is_separate_single_use_and_job_scoped(local_setup, monkeypatch):
+    from models import DashboardRunAuthority, ScopeItem
+
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    assert login(client).is_success
+    csrf = csrf_headers(client)
+    eng, job, sibling = (str(uuid.uuid4()) for _ in range(3))
+    binding = "a" * 64
+    contact_token = "vmct_" + secrets.token_urlsafe(32)
+    with sessions() as db:
+        contact = ApiKey(github_id=owner, scope="contact", installation_binding=binding,
+                         key_hash=hashlib.sha256(contact_token.encode()).hexdigest())
+        db.add_all([Engagement(id=eng, name="Dashboard fixture", owner_github_id=owner), contact])
+        db.commit()
+        contact_id = contact.id
+        db.add(ScopeItem(program_id=eng, value="example.test", kind="domain", scope_type="in"))
+        for selected in (job, sibling):
+            db.add(ScanJob(id=selected, program_id=eng, owner_github_id=owner,
+                           status="pending", tool_type="httpx", target_source="scope"))
+        db.commit()
+    root = f"/engagements/{eng}/jobs/{job}"
+    host = {"Authorization": "Bearer " + contact_token, "X-Contact-Identity": f"{contact_id}:{binding}"}
+    dispatch = "/installation/dashboard-run/next"
+    payload = {"binding": binding, "snapshot_hash": "0" * 64}
+    assert client.post(root + "/dashboard-run", headers=csrf, json=payload).status_code == 404
+    monkeypatch.setenv("VARDRMAP_DASHBOARD_RUN_AUTHORITY", "1")
+    assert client.post(root + "/run-request", headers=csrf).is_success
+    assert client.post(dispatch, headers=host).json() == {"launch": None}
+    rows = client.get(f"/engagements/{eng}/jobs").json()["jobs"]
+    selected = next(row for row in rows if row["id"] == job)
+    assert selected["dashboard_run_target"] == "example.test"
+    assert client.post(root + "/dashboard-run", headers=csrf, json=payload).status_code == 409
+    payload["snapshot_hash"] = selected["dashboard_run_digest"]
+    assert client.post(root + "/dashboard-run", json=payload).status_code == 403
+    assert client.post(root + "/dashboard-run", headers=csrf, json=payload).is_success
+    assert client.post(root + "/dashboard-run", headers=csrf, json=payload).status_code == 409
+    assert client.post(dispatch, headers={**host, "X-Contact-Identity": f"{contact_id}:" + "b" * 64}).status_code == 404
+    response = client.post(dispatch, headers=host)
+    assert response.is_success and response.headers["cache-control"] == "no-store"
+    launch = response.json()["launch"]
+    assert launch["job_id"] == job and launch["binding"] == binding
+    assert client.post(dispatch, headers=host).json() == {"launch": None}
+    with sessions() as db:
+        grant = db.get(DashboardRunAuthority, job)
+        assert grant.token_hash == hashlib.sha256(launch["key"].encode()).hexdigest()
+        assert db.get(ScanJob, job).status == "pending"
+    delegated = {"Authorization": "Bearer " + launch["key"]}
+    path = root + "/ordinary-launch/" + binding
+    params = {"requested_at": launch["requested_at"]}
+    preview = client.get(path, headers=delegated, params=params)
+    assert preview.is_success and preview.json()["dashboard_authority"] == "dashboard-httpx/1"
+    assert preview.json()["dashboard_target"] == "example.test"
+    assert client.get("/jobs/pending", headers=delegated).status_code == 404
+    assert client.post(f"/jobs/{sibling}/claim", headers=delegated).status_code == 404
+    assert client.post(f"/jobs/{job}/claim", headers=delegated).status_code == 404
+    assert client.post(path, headers=delegated, params=params).status_code == 404
+    assert client.get(path.replace(job, sibling), headers=delegated, params=params).status_code == 404
+    with sessions() as db:
+        db.query(ScopeItem).filter_by(program_id=eng).update({"value": "changed.test"})
+        db.commit()
+    assert client.get(path, headers=delegated, params=params).status_code == 404
+
+
+
+    # A fresh explicitly reviewed sibling may claim only itself. The first
+    # redeemed job remains pending and its authority cannot be replayed.
+    assert client.post(dispatch, headers=host).json() == {"launch": None}
+    rows = client.get(f"/engagements/{eng}/jobs").json()["jobs"]
+    other = next(row for row in rows if row["id"] == sibling)
+    sibling_root = f"/engagements/{eng}/jobs/{sibling}"
+    assert client.post(sibling_root + "/dashboard-run", headers=csrf, json={
+        "binding": binding, "snapshot_hash": other["dashboard_run_digest"],
+    }).is_success
+    launch2 = client.post(dispatch, headers=host).json()["launch"]
+    assert launch2["job_id"] == sibling
+    delegated2 = {"Authorization": "Bearer " + launch2["key"]}
+    monkeypatch.setenv("ALLOWED_ORIGINS", f"{ORIGIN},https://localhost:8443")
+    claim_path = "https://vardrsec.localhost:8443" + sibling_root + "/ordinary-launch/" + binding
+    claim_body = {"runner_id": str(uuid.uuid4()), "run_id": "1" * 32,
+                  "origin": "https://vardrsec.localhost:8443/backend"}
+    reply = client.post(claim_path, headers=delegated2,
+                        params={"requested_at": launch2["requested_at"]}, json=claim_body)
+    assert reply.is_success and reply.json()["status"] == "running"
+    assert reply.json()["ordinary_execution"]["job_id"] == sibling
+    with sessions() as db:
+        assert db.get(ScanJob, job).status == "pending"
+        assert db.get(ScanJob, sibling).status == "running"

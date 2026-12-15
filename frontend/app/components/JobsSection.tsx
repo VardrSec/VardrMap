@@ -55,8 +55,8 @@ function isRequestTimestamp(value: unknown): value is string {
 type RequestReceipt = { requestedAt: string; requestId?: string };
 
 function clearLocalContexts(jobs: ScanJobUI[]): ScanJobUI[] {
-  return jobs.map(job => job.localContext || job.ordinaryReview
-    ? { ...job, localContext: undefined, ordinaryReview: undefined }
+  return jobs.map(job => job.localContext || job.ordinaryReview || job.dashboardRun
+    ? { ...job, localContext: undefined, ordinaryReview: undefined, dashboardRun: undefined }
     : job);
 }
 
@@ -77,6 +77,7 @@ function mapToUI(job: ScanJob): ScanJobUI {
       : undefined,
     requiresManagedAuthorization: job.authorization_contract_required === true,
     managedApproval: job.managed_approval,
+    dashboardRunState: job.dashboard_run_state,
     runRequestedAt: job.run_requested_at,
     runRequestId: isRequestTimestamp(job.run_requested_at) ? job.run_request_id : undefined,
     status:    job.status as ScanJobUI["status"],
@@ -191,6 +192,13 @@ export default function JobsSection({
           const ordinary = localContextInstallations(job.ordinary_review_installations, started);
           if (installations.length) ui.localContext = { engagementId, installations };
           if (ordinary.length) ui.ordinaryReview = { engagementId, installations: ordinary };
+          const dashboard = localContextInstallations(job.dashboard_run_installations, started);
+          if (dashboard.length && typeof job.dashboard_run_digest === "string" && /^[a-f0-9]{64}$/.test(job.dashboard_run_digest)
+              && typeof job.dashboard_run_target === "string" && job.dashboard_run_target.length > 0) {
+            ui.dashboardRun = { engagementId, installations: dashboard };
+            ui.dashboardRunDigest = job.dashboard_run_digest;
+            ui.dashboardRunTarget = job.dashboard_run_target;
+          }
           return ui;
         });
       }
@@ -424,6 +432,34 @@ export default function JobsSection({
     } catch { flash("Failed to delete profile."); }
   }
 
+  async function dashboardRun(id: string, binding: string, snapshotHash: string) {
+    const scope = jobsLoad.current;
+    if (!scope || runRequestsInFlight.has(id)) return;
+    setRunRequestsInFlight(previous => new Set(previous).add(id));
+    try {
+      const response = await authFetch(`/engagements/${engagementId}/jobs/${id}/dashboard-run`, {
+        method: "POST", body: JSON.stringify({ binding, snapshot_hash: snapshotHash }),
+        headers: { "Content-Type": "application/json" },
+      });
+      if (jobsLoad.current !== scope) return;
+      if (response.ok) {
+        setJobs(previous => previous.map(job => job.id === id
+          ? { ...job, dashboardRunState: "authorized", dashboardRun: undefined } : job));
+      } else {
+        flash("Dashboard run not authorized. Review the original job and installation.");
+      }
+    } catch {
+      if (jobsLoad.current === scope) flash("Dashboard authorization unconfirmed. Refresh Jobs before taking further action.");
+    } finally {
+      if (jobsLoad.current === scope) {
+        await loadJobs();
+        setRunRequestsInFlight(previous => {
+          const next = new Set(previous); next.delete(id); return next;
+        });
+      }
+    }
+  }
+
   async function requestRun(id: string) {
     const scope = jobsLoad.current;
     if (!scope || runRequestsInFlight.has(id)) return;
@@ -651,6 +687,7 @@ export default function JobsSection({
               onRetry={retry}
               onCancel={cancel}
               onRequestRun={requestRun}
+              onDashboardRun={dashboardRun}
               runRequestInFlight={activeJob !== null && runRequestsInFlight.has(activeJob.id)}
               onDelete={deleteJob}
             />
