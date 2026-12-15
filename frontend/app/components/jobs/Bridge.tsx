@@ -8,7 +8,7 @@ function RunnerRow({ runner }: { runner: RunnerInfo }) {
     <div className="rounded-lg border border-[#2e2e2e] bg-[#1a1a1a] px-3 py-2">
       <div className="flex items-center gap-2 font-mono text-[11px]">
         <span className="h-1.5 w-1.5 flex-shrink-0 rounded-full"
-          style={{ backgroundColor: runner.online ? "#a6e3a1" : "#52525b", boxShadow: runner.online ? "0 0 5px #a6e3a1" : "none" }} />
+          style={{ backgroundColor: runner.online ? "var(--color-suite-ready)" : "var(--color-suite-offline)", boxShadow: runner.online ? "0 0 5px var(--color-suite-ready)" : "none" }} />
         <span className="truncate font-semibold text-[#f1f5f9]">{runner.hostname || "unknown"}</span>
         {runner.os && <span className="hidden truncate text-muted sm:inline">{runner.os}</span>}
         <span className="ml-auto flex-shrink-0 text-[10px] text-muted">
@@ -19,9 +19,11 @@ function RunnerRow({ runner }: { runner: RunnerInfo }) {
   );
 }
 
-function LinkWire({ online, accent, busy, pulseKey }: {
-  online: boolean; accent: string; busy: boolean; pulseKey: number;
+function LinkWire({ online, observed, accent, busy, pulseKey }: {
+  online: boolean; observed: boolean; accent: string; busy: boolean; pulseKey: number;
 }) {
+  const linkColor = online ? (busy ? accent : "var(--color-suite-ready)")
+    : observed ? "var(--color-suite-offline)" : "var(--color-muted)";
   return (
     <div className="relative flex h-full min-h-[96px] flex-col items-center justify-center px-2">
       <div className="relative h-[2px] w-full overflow-hidden rounded-full" style={{ backgroundColor: "#242424" }}>
@@ -41,17 +43,17 @@ function LinkWire({ online, accent, busy, pulseKey }: {
           key={pulseKey}
           className="packet-run-anim absolute top-1/2 h-2.5 w-2.5 -translate-y-1/2 rounded-full"
           style={{
-            backgroundColor: accent,
+            backgroundColor: linkColor,
             boxShadow: `0 0 10px 2px ${accent}`,
             animation: "packetRun 1.1s ease-in-out",
           }}
         />
       )}
       <div className="absolute -bottom-1 flex items-center gap-1.5">
-        <span className="h-1 w-1 rounded-full" style={{ backgroundColor: online ? accent : "#3a3a3a" }} />
+        <span className="h-1 w-1 rounded-full" style={{ backgroundColor: linkColor }} />
         <span className="font-mono text-[9px] uppercase tracking-widest"
-          style={{ color: online ? accent : "var(--color-muted)" }}>
-          {online ? (busy ? "streaming" : "linked") : "offline"}
+          style={{ color: linkColor }}>
+          {online ? (busy ? "streaming" : "linked") : observed ? "offline" : "unknown"}
         </span>
       </div>
     </div>
@@ -75,7 +77,7 @@ function Node({ label, version, sub, glyph, glyphColor, active, children }: {
           <div className="truncate font-mono text-[10px] text-muted">{sub}</div>
         </div>
         <span className="ml-auto h-1.5 w-1.5 flex-shrink-0 rounded-full"
-          style={{ backgroundColor: active ? "#a6e3a1" : "#52525b", boxShadow: active ? "0 0 6px #a6e3a1" : "none" }} />
+          style={{ backgroundColor: active ? "var(--color-suite-ready)" : "#52525b", boxShadow: active ? "0 0 6px var(--color-suite-ready)" : "none" }} />
       </div>
       {children}
     </div>
@@ -88,7 +90,7 @@ function ToolChip({ name, ok, version }: { name: string; ok: boolean; version: s
       className="rounded border px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wide"
       style={{
         borderColor: ok ? "#a6e3a180" : "#3a3a3a",
-        color:       ok ? "#a6e3a1"   : "var(--color-muted)",
+        color:       ok ? "var(--color-suite-ready)"   : "var(--color-suite-offline)",
         backgroundColor: ok ? "#a6e3a10d" : "transparent",
       }}>
       {name}{ok && version ? ` ${version}` : ok ? " ✓" : " ✗"}
@@ -96,11 +98,11 @@ function ToolChip({ name, ok, version }: { name: string; ok: boolean; version: s
   );
 }
 
-function BridgeStrip({ accent, runnerOnline, runnerVersion, queueDepth, runningCount, busy, onExpand }: {
-  accent: string; runnerOnline: boolean; runnerVersion: string | null; queueDepth: number;
+function BridgeStrip({ accent, runnerOnline, observed, runnerVersion, queueDepth, runningCount, busy, onExpand }: {
+  accent: string; runnerOnline: boolean; observed: boolean; runnerVersion: string | null; queueDepth: number;
   runningCount: number; busy: boolean; onExpand: () => void;
 }) {
-  const linkColor = runnerOnline ? (busy ? accent : "#a6e3a1") : "#52525b";
+  const linkColor = runnerOnline ? (busy ? accent : "var(--color-suite-ready)") : observed ? "var(--color-suite-offline)" : "var(--color-muted)";
   return (
     <button onClick={onExpand}
       className="group flex w-full items-center gap-3 rounded-2xl border border-[#2e2e2e] bg-[#1a1a1a] px-4 py-2.5 text-left transition hover:border-[#3a3a3a]">
@@ -115,13 +117,13 @@ function BridgeStrip({ accent, runnerOnline, runnerVersion, queueDepth, runningC
         <span className="h-[2px] w-5 rounded-full" style={{ backgroundColor: linkColor, opacity: 0.6 }} />
       </span>
       <span className="flex items-center gap-1.5">
-        <span className="font-mono text-xs" style={{ color: runnerOnline ? "#a6e3a1" : "var(--color-muted)" }}>▣</span>
+        <span className="font-mono text-xs" style={{ color: runnerOnline ? "var(--color-suite-ready)" : "var(--color-muted)" }}>▣</span>
         <span className="hidden font-mono text-[11px] text-[#94a3b8] sm:inline">
           VardrRunner{runnerVersion && <span className="ml-1 text-[9px] text-muted">v{runnerVersion}</span>}
         </span>
       </span>
       <span className="font-mono text-[10px] uppercase tracking-widest" style={{ color: linkColor }}>
-        {runnerOnline ? (busy ? "streaming" : "linked") : "offline"}
+        {runnerOnline ? (busy ? "streaming" : "linked") : observed ? "offline" : "unknown"}
       </span>
       <span className="ml-auto flex items-center gap-3">
         <span className="hidden font-mono text-[10px] text-muted md:inline">{queueDepth} queued · {runningCount} running</span>
@@ -158,7 +160,7 @@ export default function Bridge({
   if (collapsed) {
     return (
       <BridgeStrip
-        accent={accent} runnerOnline={runnerOnline} runnerVersion={runnerStatus?.version ?? null}
+        accent={accent} runnerOnline={runnerOnline} observed={Boolean(runnerStatus)} runnerVersion={runnerStatus?.version ?? null}
         queueDepth={queueDepth} runningCount={runningCount} busy={busy}
         onExpand={onToggleCollapse}
       />
@@ -213,7 +215,7 @@ export default function Bridge({
         </Node>
 
         {/* Link wire */}
-        <LinkWire online={runnerOnline} accent={accent} busy={busy} pulseKey={pulseKey} />
+        <LinkWire online={runnerOnline} observed={Boolean(runnerStatus)} accent={accent} busy={busy} pulseKey={pulseKey} />
 
         {/* Runner node */}
         <Node
@@ -221,14 +223,14 @@ export default function Bridge({
           version={runnerStatus?.version}
           sub={runnerSub}
           glyph="▣"
-          glyphColor={runnerOnline ? "#a6e3a1" : "#52525b"}
+          glyphColor={runnerOnline ? "var(--color-suite-ready)" : "#52525b"}
           active={runnerOnline}
         >
           {runnerOnline ? (
             <div className="mt-3 space-y-2">
               <div className="flex items-center justify-between font-mono text-[10px]">
                 <span className="ml-auto flex items-center gap-1.5 text-muted">
-                  <span className="h-1 w-1 animate-pulse rounded-full bg-[#a6e3a1]" />
+                  <span className="h-1 w-1 animate-pulse rounded-full bg-suite-ready" />
                   seen {seenAgo}
                 </span>
               </div>

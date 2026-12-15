@@ -15,6 +15,10 @@
 /* Secondary text on the dark UI. #a1a1aa is ~7.7:1 on #0a0a0a; the old #52525b was ~2.6:1,
    below WCAG AA. Non-inline so inline styles can use var(--color-muted) too. */
 @theme {
+  --color-suite-blue: #38bdf8;
+  --color-suite-amber: #facc15;
+  --color-suite-ready: #4ade80;
+  --color-suite-offline: #f87171;
   --color-muted: #a1a1aa;
   --color-muted-hover: #e4e4e7;
 }

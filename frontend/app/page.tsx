@@ -107,7 +107,7 @@ export function AppShell() {
             {!sidebarCollapsed && (
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="text-base font-bold tracking-tight text-[#f1f5f9]">VardrMap</span>
+                  <span className="text-base font-bold tracking-tight text-suite-blue">VardrMap</span>
                   <span className="rounded bg-[#2e2e2e] px-1.5 py-0.5 font-mono text-[9px] text-muted">BETA</span>
                 </div>
                 <p className="mt-0.5 truncate text-[10px] text-muted">
@@ -128,7 +128,7 @@ export function AppShell() {
           {!sidebarCollapsed && (
             <div className="border-b border-[#2e2e2e] px-3 py-3">
               <label className="mb-1.5 block text-[9px] font-semibold uppercase tracking-widest text-muted">Active Engagement</label>
-              <select aria-label="Active Engagement" className="w-full rounded-md border border-[#2e2e2e] bg-[#161616] px-2.5 py-1.5 text-xs text-[#f1f5f9] transition focus:border-[#f59e0b] focus:outline-none"
+              <select aria-label="Active Engagement" className="w-full rounded-md border border-[#2e2e2e] bg-[#161616] px-2.5 py-1.5 text-xs text-[#f1f5f9] transition focus:border-suite-amber focus:outline-none"
                 value={selectedEngagementId} onChange={(e) => selectEngagement(e.target.value)}>
                 <option value="">Choose an engagement</option>
                 {engagements.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -140,10 +140,10 @@ export function AppShell() {
           <nav className="flex-1 space-y-0.5 px-2 py-3">
             {NAV_ITEMS.map(({ section, label, icon }) => (
               <button key={section} onClick={() => navigate(section)}
-                className={`group relative flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm transition-all duration-150 ${activeSection === section ? "bg-[#f59e0b]/10 text-[#f59e0b] font-semibold" : "text-muted hover:bg-[#242424] hover:text-muted-hover"}`}
+                className={`group relative flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm transition-all duration-150 ${activeSection === section ? "bg-suite-amber/10 text-suite-amber font-semibold" : "text-muted hover:bg-[#242424] hover:text-muted-hover"}`}
                 title={sidebarCollapsed ? label : undefined}>
-                {activeSection === section && <span className="absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-[#f59e0b]" />}
-                <span className="flex-shrink-0 font-mono text-xs text-[#f59e0b]">{icon}</span>
+                {activeSection === section && <span className="absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-suite-amber" />}
+                <span className="flex-shrink-0 font-mono text-xs text-suite-amber">{icon}</span>
                 {!sidebarCollapsed && <span className="text-xs font-medium">{label}</span>}
               </button>
             ))}
@@ -170,8 +170,8 @@ export function AppShell() {
         <section className="min-w-0 overflow-auto p-6 lg:p-8">
 
           {message && (
-            <div className={`mb-5 flex items-center gap-2.5 rounded-lg border px-4 py-3 text-sm ${isError ? "border-red-900 bg-red-950/30 text-red-300" : "border-[#a6e3a1]/20 bg-[#a6e3a1]/5 text-[#a6e3a1]"}`}>
-              <span className={`h-1.5 w-1.5 flex-shrink-0 rounded-full ${isError ? "bg-red-400" : "bg-[#a6e3a1]"}`} />
+            <div className={`mb-5 flex items-center gap-2.5 rounded-lg border px-4 py-3 text-sm ${isError ? "border-red-900 bg-red-950/30 text-suite-offline" : "border-suite-ready/20 bg-suite-ready/5 text-suite-ready"}`}>
+              <span className={`h-1.5 w-1.5 flex-shrink-0 rounded-full ${isError ? "bg-suite-offline" : "bg-suite-ready"}`} />
               {message}
             </div>
           )}
@@ -186,7 +186,7 @@ export function AppShell() {
             </div>
           ) : emptyFullWorkspace ? (
             state.engagementListStatus === "failed"
-              ? <button type="button" className="text-sm text-[#f59e0b] hover:underline" onClick={() => void loadEngagements()}>Retry loading engagements</button>
+              ? <button type="button" className="text-sm text-suite-amber hover:underline" onClick={() => void loadEngagements()}>Retry loading engagements</button>
               : <p role="status" className="text-sm text-muted">Loading engagements…</p>
           ) : !selectedEngagement ? (
             <div className="rounded-2xl border border-dashed border-[#2e2e2e] p-14 text-center">

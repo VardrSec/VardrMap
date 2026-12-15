@@ -365,8 +365,8 @@ export default function SettingsSection() {
               disabled={verifyState === "checking"}
               className="rounded-md border border-[#2e2e2e] px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider transition"
               style={{
-                borderColor: verifyState === "online" ? "#a6e3a180" : verifyState === "offline" ? "#f8717180" : "#2e2e2e",
-                color: verifyState === "online" ? "#a6e3a1" : verifyState === "offline" ? "#f87171" : "#94a3b8",
+                borderColor: verifyState === "online" ? "color-mix(in srgb, var(--color-suite-ready) 50%, transparent)" : verifyState === "offline" ? "color-mix(in srgb, var(--color-suite-offline) 50%, transparent)" : "#2e2e2e",
+                color: verifyState === "online" ? "var(--color-suite-ready)" : verifyState === "offline" ? "var(--color-suite-offline)" : "#94a3b8",
               }}
             >
               {verifyState === "checking" ? "checking…" : verifyState === "online" ? "online ✓" : verifyState === "offline" ? "offline ✗" : "Verify connection"}

@@ -86,7 +86,7 @@ export default function DashboardSection({ engagement }: { engagement: Engagemen
     <div className="space-y-7">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#2e2e2e] pb-5">
         <div>
-          <h2 className="text-2xl font-bold tracking-tight text-[#f1f5f9]">Dashboard</h2>
+          <h2 className="text-2xl font-bold tracking-tight text-suite-blue">Dashboard</h2>
           <p className="mt-1.5 text-sm text-muted">
             Dispatch scan jobs to VardrRunner or import tool output directly.
           </p>
@@ -132,7 +132,7 @@ export default function DashboardSection({ engagement }: { engagement: Engagemen
               <div>
                 <label className="mb-1.5 block text-[10px] font-semibold uppercase tracking-widest text-muted">Tool Type</label>
                 <select
-                  className="w-full rounded-md border border-[#2e2e2e] bg-[#161616] px-2.5 py-2 text-sm text-[#f1f5f9] transition focus:border-[#f59e0b] focus:outline-none"
+                  className="w-full rounded-md border border-[#2e2e2e] bg-[#161616] px-2.5 py-2 text-sm text-[#f1f5f9] transition focus:border-suite-amber focus:outline-none"
                   value={toolType} onChange={(e) => setToolType(e.target.value)}>
                   <option value="ffuf">ffuf</option>
                   <option value="httpx">httpx</option>
@@ -155,9 +155,9 @@ export default function DashboardSection({ engagement }: { engagement: Engagemen
             <div className="mt-6 rounded-xl border border-[#2e2e2e] bg-[#161616] p-4">
               <p className="mb-2 text-[10px] font-semibold uppercase tracking-widest text-muted">Supported imports</p>
               <div className="space-y-1 text-xs text-muted">
-                <p><span className="font-mono text-[#f59e0b]">ffuf</span> — Recon endpoints and paths</p>
-                <p><span className="font-mono text-[#f59e0b]">httpx</span> — Live hosts, titles, technologies</p>
-                <p><span className="font-mono text-[#f59e0b]">nuclei</span> — Candidate scan findings</p>
+                <p><span className="font-mono text-suite-amber">ffuf</span> — Recon endpoints and paths</p>
+                <p><span className="font-mono text-suite-amber">httpx</span> — Live hosts, titles, technologies</p>
+                <p><span className="font-mono text-suite-amber">nuclei</span> — Candidate scan findings</p>
               </div>
             </div>
           </Panel>
