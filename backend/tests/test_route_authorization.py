@@ -73,6 +73,7 @@ RUNNER_ROUTES = {
     ("POST", "/jobs/{job_id}/upload"),
     ("POST", "/runner/heartbeat"),
     ("GET", "/runner/status"),
+    ("GET", "/runner/engagements/{program_id}/recon"),
 }
 
 # Contact transport is not application authority. These routes accept only a
@@ -81,6 +82,7 @@ RUNNER_ROUTES = {
 CONTACT_ROUTES = {
     ("GET", "/installation/contact"),
     ("POST", "/installation/contact"),
+    ("POST", "/installation/dashboard-run/next"),
     ("GET", "/engagements/{engagement_id}/local-diagnostics/{request_id}/host"),
     ("POST", "/engagements/{engagement_id}/local-diagnostics/{request_id}/observation"),
 }
@@ -216,7 +218,11 @@ def test_contact_credentials_have_no_application_authority(client, engagement_an
                     assert response.status_code == 404, (method, route.path, response.status_code)
                     continue
                 if route_key in CONTACT_ROUTES:
-                    continue  # the installation identity/advertisement transport
+                    # The dashboard dispatcher may be unavailable while the feature is off.
+                    if route_key == ("POST", "/installation/dashboard-run/next"):
+                        response = client.request(method, url, headers=headers, json={})
+                        assert response.status_code == 404, (method, route.path, response.status_code)
+                    continue
                 response = client.request(method, url, headers=headers, json={})
                 assert response.status_code in (401, 403), (method, route.path, response.status_code)
         finally:

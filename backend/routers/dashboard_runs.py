@@ -16,7 +16,7 @@ import job_run_requests
 import local_auth
 import managed_authority
 from db import get_db
-from deps import require_full_scope
+from deps import require_engagement_owner, require_full_scope
 from models import ApiKey, AuditLog, DashboardRunAuthority, Engagement, ScanJob
 from routers.local_diagnostics import _host_contact
 
@@ -49,6 +49,7 @@ def authorize_dashboard_run(program_id: UUID, job_id: UUID, body: DashboardReque
     ).filter(ApiKey.contact_dashboard_dispatch_expires > control.now()).first()
     if engagement is None or job is None or contact is None:
         raise authority.unavailable()
+    require_engagement_owner(engagement, user)
     if db.get(DashboardRunAuthority, job.id) is not None:
         raise HTTPException(409, "Dashboard authorization already recorded; inspect the original job")
     commitment, _ = authority.snapshot(db, job, engagement)
