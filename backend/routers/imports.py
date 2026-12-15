@@ -278,6 +278,8 @@ async def import_results(
 ):
     engagement = get_engagement_or_404(program_id, current_user, db)
     require_member_write(engagement, current_user, db)
+    if current_user.get("dashboard_job_id") and job_id != current_user["dashboard_job_id"]:
+        raise HTTPException(403, "Dashboard execution requires the exact claimed job")
     provenance.require_job(db, program_id, job_id, upload_token=upload_token, tool_type=tool_type)
 
     ext = Path(file.filename or "").suffix.lower()

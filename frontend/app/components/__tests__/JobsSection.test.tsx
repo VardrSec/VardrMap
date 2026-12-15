@@ -59,6 +59,44 @@ const STATUS_JOB = {
 const STATUS_BINDING = "a".repeat(64);
 
 describe("JobsSection", () => {
+  it("authorizes only the reviewed dashboard job and installation on Run", async () => {
+    const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+    localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
+    try {
+      const id = STATUS_JOB.id, engagement = STATUS_JOB.program_id;
+      const root = `/engagements/${engagement}/jobs`;
+      const now = Date.now(), digest = "d".repeat(64);
+      const job = { ...NEW_JOB, id, program_id: engagement, tool_type: "httpx", run_requested_at: null,
+        dashboard_run_digest: digest, dashboard_run_target: "example.test",
+        dashboard_run_installations: [{ binding: STATUS_BINDING, observed_at: new Date(now).toISOString(),
+          expires_at: new Date(now + 30000).toISOString() }] };
+      let authorized = false;
+      const authFetch = jest.fn(async (path: string, init?: RequestInit) => {
+        if (path === root && !init?.method) return mockResponse({ body: { jobs: [
+          authorized ? { ...job, dashboard_run_state: "authorized", dashboard_run_installations: [] } : job,
+        ] } });
+        if (path === `${root}/${id}/dashboard-run` && init?.method === "POST") {
+          authorized = true;
+          return mockResponse({ body: { job_id: id, state: "authorized" } });
+        }
+        return mockResponse({ body: {} });
+      });
+      renderWithApp(<JobsSection engagementId={engagement}/>, { overrides: { authFetch } });
+      await userEvent.click(await screen.findByRole("row", { name: /httpx/i }));
+      expect(await screen.findByText("Selected target: example.test")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Request run" })).toBeNull();
+      await userEvent.click(await screen.findByRole("button", { name: "Run" }));
+      expect(await screen.findByText("Authorized. Waiting for the installation to accept this job.")).toBeVisible();
+      const writes = authFetch.mock.calls.filter(([, init]) => init?.method === "POST");
+      expect(writes).toHaveLength(1);
+      expect(writes[0][0]).toBe(`${root}/${id}/dashboard-run`);
+      expect(JSON.parse(writes[0][1]?.body as string)).toEqual({ binding: STATUS_BINDING, snapshot_hash: digest });
+    } finally {
+      env.restore();
+      localStorage.removeItem("vardrmap:jobs:prefs");
+    }
+  });
+
   it.each([true, false])("preserves the managed authorization requirement (%s) when re-queueing", async managed => {
     localStorage.setItem("vardrmap:jobs:prefs", JSON.stringify({ view: "table" }));
     const original = { ...NEW_JOB, tool_type: "vardrgate_api_test", status: "failed",

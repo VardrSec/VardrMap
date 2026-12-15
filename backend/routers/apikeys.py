@@ -55,7 +55,7 @@ def _local_owner(current_user):
 def _clear_operation():
     return dict(contact_operation=None, contact_stage=None, contact_action=None,
                 contact_expires=None, contact_verifier=None, contact_desktop_link_expires=None,
-                contact_ordinary_review_expires=None, contact_local_diagnostic_expires=None)
+                contact_ordinary_review_expires=None, contact_local_diagnostic_expires=None, contact_dashboard_dispatch_expires=None)
 
 
 @router.post("/auth/apikeys/contact/{key_id}/operations/{action}")
@@ -76,7 +76,7 @@ def request_contact_operation(key_id: UUID, action: Literal["rotate", "reconnect
     changed = rows.filter_by(contact_operation=key.contact_operation, revoked_at=key.revoked_at).update(
         dict(contact_operation=str(uuid4()), contact_action=action, contact_stage="requested",
              contact_expires=now + timedelta(minutes=15), contact_verifier=None,
-             contact_desktop_link_expires=None, contact_ordinary_review_expires=None,
+             contact_desktop_link_expires=None, contact_ordinary_review_expires=None, contact_dashboard_dispatch_expires=None,
              contact_local_diagnostic_expires=None), synchronize_session=False)
     if changed != 1:
         raise HTTPException(409, "Installation changed; refresh status")
@@ -169,7 +169,7 @@ def advance_contact_operation(operation: UUID, step: Literal["stage", "activate"
     elif step == "activate" and stage == "verified" and payload.verifier == key.contact_verifier:
         values = dict(id=op_id, key_hash=payload.verifier, contact_verifier=None, revoked_at=None,
                       created_at=datetime.now(timezone.utc), last_used_at=None, contact_stage="activated",
-                      contact_desktop_link_expires=None, contact_ordinary_review_expires=None,
+                      contact_desktop_link_expires=None, contact_ordinary_review_expires=None, contact_dashboard_dispatch_expires=None,
                       contact_local_diagnostic_expires=None)
     elif step == "activate" and stage == "activated" and payload.verifier == key.key_hash:
         return _operation(key)

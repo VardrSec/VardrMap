@@ -376,6 +376,15 @@ the lease.
 { "message": "API key revoked" }
 ```
 
+### `POST /installation/dashboard-run/next`
+
+With dashboard execution enabled, an enrolled installation presents its active
+contact credential and exact contact identity to receive one pending launch for
+its owner and binding. An empty queue returns `{"launch": null}`. A launch
+contains a bounded delegated credential delivered once for the selected job; the contact
+credential itself cannot claim or execute jobs. This endpoint is unavailable
+when dashboard execution is disabled.
+
 ---
 
 ## Engagements
@@ -1361,6 +1370,20 @@ request timestamp and binding. The existing writable-engagement and claim
 checks still apply. The optional controlled claim carries the Runner origin,
 identity and run ID; the owned execution and run association are bound in the
 claim transaction. Contact credentials cannot call this route.
+
+### `POST /engagements/{program_id}/jobs/{job_id}/dashboard-run`
+
+The signed-in local owner authorizes the exact pending job for an active
+installation using its `binding` and current `snapshot_hash`. The server checks
+the owner session, job and scope snapshot, and installation contact before
+recording a one-time launch. A changed selection returns 409. Dashboard
+execution is disabled unless explicitly enabled by the installation.
+
+### `GET /runner/engagements/{program_id}/recon`
+
+Read engagement recon for a runner-scoped credential. A delegated dashboard
+credential is limited to its selected engagement and job; other engagement
+recon is unavailable.
 
 ### `POST /jobs/{job_id}/ordinary-recovery`
 

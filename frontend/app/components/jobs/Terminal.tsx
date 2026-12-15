@@ -374,6 +374,7 @@ type TerminalProps = {
   onRetry: (id: string) => void;
   onCancel: (id: string) => void;
   onRequestRun: (id: string) => void;
+  onDashboardRun?: (id: string, binding: string, snapshotHash: string) => void;
   runRequestInFlight: boolean;
   onDelete: (id: string) => void;
 };
@@ -389,7 +390,7 @@ const TOOL_TO_REVIEW_TAB: Record<string, string> = {
 };
 
 export default function Terminal({
-  job, engagementId, statusClock, accent, onClose, onRetry, onCancel, onRequestRun, runRequestInFlight, onDelete,
+  job, engagementId, statusClock, accent, onClose, onRetry, onCancel, onRequestRun, onDashboardRun, runRequestInFlight, onDelete,
 }: TerminalProps) {
   const { authFetch, navigate, dispatch } = useAppContext();
   // Cache tagged with jobId — stale cache from a previous job never renders
@@ -457,6 +458,9 @@ export default function Terminal({
   const ordinaryInstallations = canOpenLocalLink && job.ordinaryReview?.engagementId === engagementId
     ? job.ordinaryReview.installations.filter(installation => localContextIsCurrent(installation, statusClock))
     : [];
+  const dashboardInstallations = canOpenLocalLink && job.dashboardRun?.engagementId === engagementId
+    ? job.dashboardRun.installations.filter(installation => localContextIsCurrent(installation, statusClock))
+    : [];
   const isFull = process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full";
   const isManagedGate = isFull && job.tool === "vardrgate_api_test" && job.requiresManagedAuthorization;
   const statusColor =
@@ -522,7 +526,29 @@ export default function Terminal({
           ))}
         />
       )}
-      {isFull && job.runRequestedAt !== undefined && (
+      {isFull && (dashboardInstallations.length > 0 || job.dashboardRunState) && (
+        <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
+          {job.dashboardRunState ? (
+            <p>{job.status !== "pending" ? "Dashboard-authorized run." :
+                job.dashboardRunState === "expired" ? "Authorization expired. Inspect the original job; do not replay it." :
+                job.dashboardRunState === "held" ? "Launch unconfirmed. Inspect the original job; do not replay it." :
+                job.dashboardRunState === "dispatched" ? "Handed to installation. Waiting for confirmed execution." :
+                "Authorized. Waiting for the installation to accept this job."}</p>
+          ) : job.status === "pending" && <>
+            <p>Selected target: {job.dashboardRunTarget}</p>
+            {dashboardInstallations.map(installation => (
+            <button key={installation.binding} className="mr-3 underline" disabled={runRequestInFlight}
+              onClick={() => {
+                if (!browserOffline() && localContextIsCurrent(installation, readClientClock())) {
+                  if (job.dashboardRunDigest) onDashboardRun?.(job.id, installation.binding, job.dashboardRunDigest);
+                }
+              }}>
+              {runRequestInFlight ? "Authorizing…" : dashboardInstallations.length === 1 ? "Run" : `Run on ${installation.binding.slice(0, 12)}`}
+            </button>
+          ))}</>}
+        </div>
+      )}
+      {isFull && !job.dashboardRunState && dashboardInstallations.length === 0 && job.runRequestedAt !== undefined && (
         <div className="border-b border-[#2e2e2e] px-4 py-2 text-xs">
           {job.runRequestedAt ? <p>Run requested {new Date(job.runRequestedAt).toLocaleString()}.</p> :
             job.status === "pending" && (

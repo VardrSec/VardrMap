@@ -46,6 +46,9 @@ def get_current_user(
     token = authorization.split(" ", 1)[1].strip()
     if token.startswith("vmct_"):
         raise HTTPException(status_code=403, detail="Installation contact credential only")
+    if token.startswith("vmap_dashboard_"):
+        from dashboard_run_authority import resolve
+        return resolve(token, request, db)
     if token.startswith(_API_KEY_PREFIX):
         return _resolve_api_key(token, db)
     return _resolve_jwt(token)

@@ -597,6 +597,25 @@ class JobExecution(Base):
     duration_seconds = Column(Integer, nullable=False, default=0)
 
 
+class DashboardRunAuthority(Base):
+    """One explicit browser authorization, independently of contact and audit intent."""
+
+    __tablename__ = "dashboard_run_authorities"
+
+    job_id = Column(String, ForeignKey("scan_jobs.id", ondelete="CASCADE"), primary_key=True)
+    engagement_id = Column(String, nullable=False)
+    owner_id = Column(String, nullable=False)
+    contact_id = Column(String, nullable=False)
+    binding = Column(String(64), nullable=False)
+    session_hash = Column(String(64), nullable=False)
+    snapshot_hash = Column(String(64), nullable=False)
+    requested_at = Column(DateTime, nullable=False)
+    start_expires_at = Column(DateTime, nullable=False)
+    redeemed_at = Column(DateTime)
+    token_hash = Column(String(64), unique=True)
+    token_expires_at = Column(DateTime)
+
+
 class OrdinaryRecoveryAssociation(Base):
     """Immutable cross-reference for one owned Ordinary execution."""
 
@@ -748,6 +767,7 @@ class ApiKey(Base):
     contact_desktop_link_expires = Column(DateTime)
     contact_ordinary_review_expires = Column(DateTime)
     contact_local_diagnostic_expires = Column(DateTime)
+    contact_dashboard_dispatch_expires = Column(DateTime)
     revoked_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
     last_used_at = Column(DateTime, nullable=True)
