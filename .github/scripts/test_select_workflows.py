@@ -10,8 +10,8 @@ from select_workflows import FLAGS, changed_paths, select
 
 
 class SelectionTests(unittest.TestCase):
-    def enabled(self, paths):
-        return {name for name, enabled in select(paths).items() if enabled}
+    def enabled(self, paths, *, event=""):
+        return {name for name, enabled in select(paths, event=event).items() if enabled}
 
     def test_docs_do_not_build_or_test_applications(self):
         self.assertEqual(self.enabled(["README.md", "CHANGELOG.md", "docs/api.md"]), set())
@@ -36,6 +36,23 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(
             self.enabled(["frontend/app/page.tsx"]),
             {"frontend", "browser", "frontend_image"},
+        )
+
+    def test_stylesheet_only_pr_skips_images_but_keeps_frontend_and_browser(self):
+        styles = ["frontend/app/globals.css", "frontend/app/components/panel.module.css"]
+        self.assertEqual(self.enabled(styles, event="pull_request"), {"frontend", "browser"})
+        self.assertEqual(self.enabled(styles, event="push"), {"frontend", "browser", "frontend_image"})
+
+    def test_stylesheet_pr_with_runtime_or_build_inputs_keeps_image(self):
+        for path in ("frontend/app/page.tsx", "frontend/package-lock.json", "frontend/Dockerfile"):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    self.enabled(["frontend/app/globals.css", path], event="pull_request"),
+                    {"frontend", "browser", "frontend_image"},
+                )
+        self.assertEqual(
+            self.enabled(["frontend/app/globals.css", "backend/main.py"], event="pull_request"),
+            set(FLAGS) - {"burp"},
         )
 
     def test_backend_tests_are_not_docker_inputs(self):
@@ -81,6 +98,7 @@ class SelectionTests(unittest.TestCase):
     def test_unknown_paths_and_failed_diff_select_everything(self):
         self.assertEqual(self.enabled(["new-shared-input.json"]), set(FLAGS))
         self.assertEqual(self.enabled(None), set(FLAGS))
+        self.assertEqual(self.enabled(None, event="pull_request"), set(FLAGS))
         self.assertEqual(self.enabled([".github/scripts/select_workflows.py"]), set(FLAGS))
 
     def test_manual_and_new_branch_runs_select_everything(self):

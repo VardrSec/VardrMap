@@ -23,7 +23,7 @@ BACKEND_NON_IMAGE = {
 }
 
 
-def select(paths: list[str] | None) -> dict[str, bool]:
+def select(paths: list[str] | None, *, event: str = "") -> dict[str, bool]:
     # An unavailable comparison or an unknown input must never hide a check.
     if not paths:
         return dict.fromkeys(FLAGS, True)
@@ -62,6 +62,12 @@ def select(paths: list[str] | None) -> dict[str, bool]:
             selected["postgres"] = True
         else:
             return dict.fromkeys(FLAGS, True)
+    # Only PRs limited to application stylesheets can skip image validation.
+    # A main push still validates what will be packaged.
+    if event == "pull_request" and all(
+        path.startswith("frontend/app/") and path.endswith(".css") for path in paths
+    ):
+        selected["frontend_image"] = False
     return selected
 
 
@@ -92,12 +98,13 @@ def changed_paths(event: str, base: str, head: str) -> list[str] | None:
 
 
 def main() -> None:
+    event = os.environ.get("EVENT_NAME", "")
     paths = changed_paths(
-        os.environ.get("EVENT_NAME", ""),
+        event,
         os.environ.get("BASE_SHA", ""),
         os.environ.get("HEAD_SHA", ""),
     )
-    selected = select(paths)
+    selected = select(paths, event=event)
     if paths is None:
         print("No reliable comparison or a manual run: selecting all checks.")
     else:
