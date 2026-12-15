@@ -381,7 +381,7 @@ the lease.
 With dashboard execution enabled, an enrolled installation presents its active
 contact credential and exact contact identity to receive one pending launch for
 its owner and binding. An empty queue returns `{"launch": null}`. A launch
-contains a single-use delegated credential for the selected job; the contact
+contains a bounded delegated credential delivered once for the selected job; the contact
 credential itself cannot claim or execute jobs. This endpoint is unavailable
 when dashboard execution is disabled.
 
