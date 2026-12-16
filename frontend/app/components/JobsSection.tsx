@@ -5,7 +5,6 @@ import type { AuthorizationTestCase, JobPreview, PipelineStage, PolicyWarning, R
 import { parseRunnerStatus, runnerFreshness, runnerRecentlySeen } from "../lib/platformStatus";
 import { localContextInstallations, readClientClock } from "../lib/localContext";
 import GateAssessmentPanel from "./jobs/GateAssessmentPanel";
-import LocalDiagnostic from "./jobs/LocalDiagnostic";
 import { useAppContext } from "../context/AppContext";
 import { TOOLS } from "./jobs/mockData";
 import Bridge from "./jobs/Bridge";
@@ -98,8 +97,7 @@ function mapToUI(job: ScanJob): ScanJobUI {
 export default function JobsSection({
   engagementId, defaultTool, prefillEpoch, hideHeader,
 }: { engagementId: string; defaultTool?: string; prefillEpoch?: number; hideHeader?: boolean }) {
-  const { authFetch, selectedEngagement, navigate, state } = useAppContext();
-  const diagnosticOwner = state?.session?.authMethod === "local" ? state.session.user?.githubId : undefined;
+  const { authFetch, selectedEngagement, navigate } = useAppContext();
   const scopeCount  = selectedEngagement?.scope.in.length ?? 0;
   const programName = selectedEngagement?.name            ?? "Active Engagement";
 
@@ -611,9 +609,6 @@ export default function JobsSection({
       )}
 
       <ToastBanner msg={toast} accent={ACCENT} />
-
-      {diagnosticOwner && <LocalDiagnostic key={`${engagementId}:${diagnosticOwner}`}
-        engagement={engagementId} owner={diagnosticOwner} authFetch={authFetch} />}
 
       <Bridge
         accent={ACCENT}
