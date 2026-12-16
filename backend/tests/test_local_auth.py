@@ -1921,4 +1921,4 @@ def test_dashboard_multiple_scope_targets_bind_exact_selection(local_setup):
         db.commit()
         revised, remaining = authority.snapshot(db, job, engagement)
         assert revised != digest
-        assert remaining == ["a.example.test"]
+        assert remaining == "a.example.test"
