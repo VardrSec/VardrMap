@@ -1852,9 +1852,9 @@ def test_dashboard_recon_selection_is_ordered_scoped_and_bound(local_setup):
         assert authority.snapshot(db, job, engagement)[0] != digest
         db.get(ReconItem, "a").url = "https://outside.test/"
         db.commit()
-        with pytest.raises(Exception) as refusal:
-            authority.snapshot(db, job, engagement)
-        assert getattr(refusal.value, "status_code", None) == 409
+        revised, remaining = authority.snapshot(db, job, engagement)
+        assert revised != digest
+        assert remaining == ["https://b.example.test/"]
 
 
 def test_dashboard_recon_grant_reads_only_selected_page(local_setup, monkeypatch):
@@ -1919,6 +1919,6 @@ def test_dashboard_multiple_scope_targets_bind_exact_selection(local_setup):
         assert set(targets) == {"a.example.test", "b.example.test"}
         db.add(ScopeItem(program_id=eng, value="b.example.test", kind="domain", scope_type="out"))
         db.commit()
-        with pytest.raises(Exception) as refusal:
-            authority.snapshot(db, job, engagement)
-        assert getattr(refusal.value, "status_code", None) == 409
+        revised, remaining = authority.snapshot(db, job, engagement)
+        assert revised != digest
+        assert remaining == ["a.example.test"]
