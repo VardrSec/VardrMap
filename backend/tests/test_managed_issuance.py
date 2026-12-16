@@ -15,7 +15,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from db import Base
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from managed_issuance import Issuer
 from managed_wire import (
     ContractWire,
@@ -574,6 +574,7 @@ def test_explicit_queue_requirement_is_inert_before_any_approval(specimen):
             config={"test_case_id": "case-1"},
             authorization_contract_required=True,
         ),
+        Request({"type": "http"}),
         user,
         s["db"],
     )

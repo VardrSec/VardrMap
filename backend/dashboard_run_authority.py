@@ -20,6 +20,7 @@ from target_budget import case_requests
 
 PROFILE = "dashboard-tools/2"
 START_SECONDS = 120
+AUTO_START_SECONDS = 1800  # allow restart while the original local session is still valid
 # Only tools with a selected-job handler and a deterministic target are eligible.
 TOOLS = frozenset({"httpx", "nuclei", "nmap", "subfinder", "dnsx", "naabu", "katana", "gau", "ffuf", "dalfox", "vardrgate_api_test"})
 HOST_TOOLS = frozenset({"dnsx", "naabu", "nmap"})
@@ -29,6 +30,15 @@ TOKEN_PREFIX = "vmap_dashboard_"
 
 def enabled():
     return os.getenv("VARDRMAP_DASHBOARD_RUN_AUTHORITY") == "1"
+
+
+def auto_enabled():
+    return enabled() and os.getenv("VARDRMAP_AUTO_DISPATCH") == "1"
+
+
+def session_digest(request):
+    import local_auth
+    return local_auth.digest(request.cookies.get(local_auth.COOKIE_NAME, ""))
 
 
 def unavailable():
@@ -187,6 +197,8 @@ def validate_start(db, grant, *, lock=False):
         status="pending", started_at=None,
     ).populate_existing().first()
     if engagement is None or job is None:
+        raise unavailable()
+    if job.queued_by is not None and job.queued_by != grant.owner_id:
         raise unavailable()
     try:
         digest, target = snapshot(db, job, engagement)

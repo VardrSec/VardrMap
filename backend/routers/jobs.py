@@ -388,6 +388,7 @@ class JobCreate(BaseModel):
     config: Optional[dict] = None
     depends_on: Optional[str] = None  # scan_job id this job waits on before running
     authorization_contract_required: bool = Field(default=False, strict=True)
+    auto_run: bool = Field(default=False, strict=True)
 
 
 class PipelineStage(BaseModel):
@@ -429,6 +430,7 @@ _PATCH_TRANSITIONS: dict[str, frozenset[str]] = {
 def serialize_job(j: ScanJob, *, omit_config: bool = False) -> dict:
     return {
         "id": j.id,
+        "queued_by": j.queued_by,
         "program_id": j.program_id,
         "tool_type": j.tool_type,
         "target_source": j.target_source,
@@ -480,6 +482,7 @@ def enqueue_job(program_id: str, body: JobCreate, current_user: dict, db: Sessio
     job = ScanJob(
         program_id=program_id,
         owner_github_id=current_user["github_id"],
+        queued_by=current_user["github_id"],
         tool_type=body.tool_type,
         target_source=body.target_source,
         config=config,
@@ -496,12 +499,42 @@ def enqueue_job(program_id: str, body: JobCreate, current_user: dict, db: Sessio
 def create_job(
     program_id: str,
     body: JobCreate,
+    request: Request,
     current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     engagement = get_engagement_or_404(program_id, current_user, db)
     require_member_write(engagement, current_user, db)
     job, decision = enqueue_job(program_id, body, current_user, db)
+    if body.auto_run:
+        if (not dashboard_authority.auto_enabled() or current_user.get("auth_method") != "local"
+                or body.authorization_contract_required or body.depends_on):
+            raise dashboard_authority.unavailable()
+        engagement = get_engagement_or_404(program_id, current_user, db)
+        if engagement.owner_github_id != current_user["github_id"]:
+            raise dashboard_authority.unavailable()
+        contacts = db.query(ApiKey).filter(
+            ApiKey.github_id == current_user["github_id"], ApiKey.scope == "contact",
+            ApiKey.revoked_at.is_(None), ApiKey.contact_operation.is_(None),
+            ApiKey.installation_binding.isnot(None),
+            ApiKey.contact_dashboard_dispatch_expires > control.now(),
+        ).all()
+        if len(contacts) != 1 or not re.fullmatch(r"[0-9a-f]{64}", contacts[0].installation_binding):
+            raise HTTPException(409, "Exactly one active Full installation is required")
+        snapshot_hash, _ = dashboard_authority.snapshot(db, job, engagement)
+        now = control.now()
+        grant = DashboardRunAuthority(
+            job_id=job.id, engagement_id=program_id, owner_id=current_user["github_id"],
+            contact_id=contacts[0].id, binding=contacts[0].installation_binding,
+            session_hash=dashboard_authority.session_digest(request), snapshot_hash=snapshot_hash,
+            requested_at=now, start_expires_at=now + dashboard_authority.timedelta(seconds=dashboard_authority.AUTO_START_SECONDS),
+        )
+        if dashboard_authority.active_session(db, grant).first() is None:
+            raise dashboard_authority.unavailable()
+        db.add(AuditLog(id=job_run_requests.request_id(job.id), github_id=current_user["github_id"],
+                        action="request_run", resource_type="scan_job", resource_id=job.id,
+                        program_id=program_id, timestamp=now))
+        db.add(grant)
     db.commit()
     db.refresh(job)
     notify_enqueued_job(job)
@@ -571,6 +604,7 @@ def enqueue_pipeline(program_id: str, body: PipelineCreate, current_user: dict, 
         job = ScanJob(
             program_id=program_id,
             owner_github_id=current_user["github_id"],
+            queued_by=current_user["github_id"],
             tool_type=stage.tool_type,
             target_source=stage.target_source,
             config=config,
@@ -881,7 +915,11 @@ def list_jobs(
                 item["local_review_installations"] = bindings
                 if not enabled:
                     item["managed_review_disabled"] = True
-    return {"jobs": serialized, "total": total, "limit": limit, "offset": offset}
+    auto_installations = (_desktop_context_installations(db, owner, ApiKey.contact_dashboard_dispatch_expires)
+                          if dashboard_authority.auto_enabled() and current_user.get("auth_method") == "local"
+                          and engagement.owner_github_id == owner else [])
+    return {"jobs": serialized, "total": total, "limit": limit, "offset": offset,
+            "auto_dispatch_available": len(auto_installations) == 1}
 
 
 _LOCAL_CONTEXT_UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")

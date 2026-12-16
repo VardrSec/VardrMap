@@ -25,6 +25,7 @@ export type QueueSpec = {
 
 type ComposerProps = {
   accent: string;
+  autoDispatch: boolean;
   onQueue: (spec: QueueSpec) => void;
   onPipeline: (stages: PipelineStage[]) => void;
   onPreview: (spec: { tool: string; source: string; config: Record<string, unknown> }) => Promise<JobPreview | null>;
@@ -107,7 +108,7 @@ function TestCasePicker({ cases, value, onChange, accent }: {
 
 type ComposerPropsWithTool = ComposerProps & { initialTool?: string };
 
-export default function Composer({ accent, onQueue, onPipeline, onPreview, profiles, testCases, onSaveProfile, onDeleteProfile, maxRequestRate, toolsOpen, onToolsOpenChange, scopeCount, reconCount, programName, initialTool }: ComposerPropsWithTool) {
+export default function Composer({ accent, autoDispatch, onQueue, onPipeline, onPreview, profiles, testCases, onSaveProfile, onDeleteProfile, maxRequestRate, toolsOpen, onToolsOpenChange, scopeCount, reconCount, programName, initialTool }: ComposerPropsWithTool) {
   // Which stored case a vardrgate job runs. Shared by the standalone tool and
   // the API Assessment pipeline, since both queue the same job type.
   const [caseId, setCaseId] = useState("");
@@ -582,7 +583,9 @@ export default function Composer({ accent, onQueue, onPipeline, onPreview, profi
         </div>
 
         <p className="text-center text-[10px] text-muted">
-          Queued jobs run when you run <span className="font-mono">vardrrunner jobs run</span> on your runner machine.
+          {autoDispatch && !pipeline ? "This job starts automatically on this installation." : <>
+            Queued jobs run when you run <span className="font-mono">vardrrunner jobs run</span> on your runner machine.
+          </>}
         </p>
       </div>
     </div>

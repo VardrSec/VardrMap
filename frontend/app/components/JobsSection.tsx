@@ -115,6 +115,7 @@ export default function JobsSection({
   const [testCases,     setTestCases]     = useState<AuthorizationTestCase[]>([]);
   const [loading,       setLoading]       = useState(true);
   const [runnerStatus,  setRunnerStatus]  = useState<RunnerStatus | null>(null);
+  const [autoDispatch, setAutoDispatch] = useState(false);
   const [lastPoll,      setLastPoll]      = useState(() => new Date().toISOString());
   const [activeId,      setActiveId]      = useState<string | null>(null);
   const [pulseKey,      setPulseKey]      = useState(0);
@@ -180,6 +181,7 @@ export default function JobsSection({
       const jobsRes = await jobsResponse;
       const data = jobsRes.ok ? await jobsRes.json() : null;
       if (Array.isArray(data?.jobs)) {
+        setAutoDispatch(data.auto_dispatch_available === true);
         incoming = data.jobs.map((job: ScanJob) => {
           const ui = mapToUI(job);
           if (job.program_id !== engagementId) return ui;
@@ -222,6 +224,7 @@ export default function JobsSection({
         });
       });
     } else {
+      setAutoDispatch(false);
       setJobs(clearLocalContexts);
     }
     setLoading(false);
@@ -334,6 +337,7 @@ export default function JobsSection({
           tool_type:     spec.tool,
           target_source: spec.source,
           config:        spec.config,
+          ...(autoDispatch && !contractRequired ? { auto_run: true } : {}),
           ...(contractRequired ? { authorization_contract_required: true } : {}),
         }),
       });
@@ -354,6 +358,8 @@ export default function JobsSection({
       flash(
         contractRequired
           ? `Managed job ${created.id} queued. Separate operator approval is required before execution.${created.warnings?.length ? ` Warnings: ${created.warnings.map((w) => w.message).join(" ")}` : ""}`
+          : autoDispatch
+            ? "Job queued for automatic execution by this installation."
           : created.warnings?.length
             ? `Job queued with warnings: ${created.warnings.map((w) => w.message).join(" ")}`
             : "Job queued. Run `vardrrunner jobs run` on your runner machine to execute it.",
@@ -545,6 +551,7 @@ export default function JobsSection({
           target_source: original.source,
           config:        original.config,
           ...(original.requiresManagedAuthorization ? { authorization_contract_required: true } : {}),
+          ...(autoDispatch && !original.requiresManagedAuthorization ? { auto_run: true } : {}),
         }),
       });
       if (!res.ok) {
@@ -556,7 +563,8 @@ export default function JobsSection({
       const ui = mapToUI(created);
       setJobs((p) => [ui, ...p]);
       setActiveId(ui.id);
-      flash(original.requiresManagedAuthorization ? "New managed job queued. A fresh approval is required." : "Job re-queued.");
+      flash(original.requiresManagedAuthorization ? "New managed job queued. A fresh approval is required."
+        : autoDispatch ? "New job queued for automatic execution." : "Job re-queued.");
     } catch { flash("Failed to re-queue job."); }
   }
 
@@ -632,6 +640,7 @@ export default function JobsSection({
           <Composer
             key={`${defaultTool ?? ""}:${prefillEpoch ?? 0}`}
             accent={ACCENT}
+            autoDispatch={autoDispatch}
             onQueue={queueJob}
             onPipeline={queuePipeline}
             onPreview={previewJob}
