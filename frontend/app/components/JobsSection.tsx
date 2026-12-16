@@ -623,6 +623,7 @@ export default function JobsSection({
       <Bridge
         accent={ACCENT}
         runnerOnline={runnerOnline}
+        dispatchAvailable={autoDispatch}
         runnerStatus={currentRunnerStatus}
         lastPoll={lastPoll}
         queueDepth={pendingJobs.length}
