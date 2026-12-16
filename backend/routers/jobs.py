@@ -592,10 +592,11 @@ def enqueue_pipeline(program_id: str, body: PipelineCreate, current_user: dict, 
         stage_configs.append(config)
 
     # Apply all hard policy gates before flushing any pipeline stage.
-    for stage, config in zip(body.stages, stage_configs):
+    for position, (stage, config) in enumerate(zip(body.stages, stage_configs), start=1):
         enforcement.check(
             db, engagement, capability=stage.tool_type,
             targets=_job_policy_targets(program_id, stage.tool_type, stage.target_source, config, db),
+            stage=position,
         )
 
     created: list[ScanJob] = []

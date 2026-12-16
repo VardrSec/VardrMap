@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import QueueFeedback, { type QueueIssue } from "./QueueFeedback";
 import { PIPELINES, TOOLS } from "./mockData";
 import type {
   AuthorizationTestCase, JobPreview, PipelineStage, ScanProfile, ToolDef,
@@ -26,6 +27,10 @@ export type QueueSpec = {
 type ComposerProps = {
   accent: string;
   autoDispatch: boolean;
+  submitting: boolean;
+  issue: QueueIssue | null;
+  dismissIssue: () => void;
+  unavailable: string | null;
   onQueue: (spec: QueueSpec) => void;
   onPipeline: (stages: PipelineStage[]) => void;
   onPreview: (spec: { tool: string; source: string; config: Record<string, unknown> }) => Promise<JobPreview | null>;
@@ -108,7 +113,7 @@ function TestCasePicker({ cases, value, onChange, accent }: {
 
 type ComposerPropsWithTool = ComposerProps & { initialTool?: string };
 
-export default function Composer({ accent, autoDispatch, onQueue, onPipeline, onPreview, profiles, testCases, onSaveProfile, onDeleteProfile, maxRequestRate, toolsOpen, onToolsOpenChange, scopeCount, reconCount, programName, initialTool }: ComposerPropsWithTool) {
+export default function Composer({ accent, autoDispatch, submitting, issue, dismissIssue, unavailable, onQueue, onPipeline, onPreview, profiles, testCases, onSaveProfile, onDeleteProfile, maxRequestRate, toolsOpen, onToolsOpenChange, scopeCount, reconCount, programName, initialTool }: ComposerPropsWithTool) {
   // Which stored case a vardrgate job runs. Shared by the standalone tool and
   // the API Assessment pipeline, since both queue the same job type.
   const [caseId, setCaseId] = useState("");
@@ -210,8 +215,12 @@ export default function Composer({ accent, autoDispatch, onQueue, onPipeline, on
         : { ...s, config: configFor(s.tool_type, s.config) },
     );
 
+  const managed = !pipeline && toolId === VARDRGATE && requireManagedAuthorization;
+  const automatic = autoDispatch && !pipeline && !managed && !unavailable;
+  const disabled = submitting || !!unavailable || (!!pipeline && !activeStages.length) || caseMissing || controlsInvalid;
+
   function submit() {
-    if (caseMissing || controlsInvalid) return;
+    if (disabled) return;
     if (pipeline) {
       if (activeStages.length === 0) return;
       const stages = stagesToQueue();
@@ -573,20 +582,23 @@ export default function Composer({ accent, autoDispatch, onQueue, onPipeline, on
             style={{ borderColor: "#2e2e2e", color: "#94a3b8" }}>
             {previewing ? "…" : "Preview"}
           </button>
-          <button onClick={submit}
-            disabled={(!!pipeline && activeStages.length === 0) || caseMissing || controlsInvalid}
+          <button onClick={submit} aria-describedby="submission-mode"
+            disabled={disabled} aria-busy={submitting}
             title={caseMissing ? "Select an authorization test case first" : controlsInvalid ? "Fix the request controls first" : undefined}
             className="flex-1 rounded-md px-4 py-2.5 text-sm font-semibold text-[#161616] transition active:scale-[0.98] disabled:opacity-50"
             style={{ backgroundColor: accent }}>
-            {pipeline ? "Queue Pipeline" : "Queue Job"}
+            {submitting ? "Submitting…" : pipeline ? "Queue Pipeline" : automatic ? "Run Job" : "Queue Job"}
           </button>
         </div>
 
-        <p className="text-center text-[10px] text-muted">
-          {autoDispatch && !pipeline ? "This job starts automatically on this installation." : <>
-            Queued jobs run when you run <span className="font-mono">vardrrunner jobs run</span> on your runner machine.
-          </>}
+        <p id="submission-mode" className="text-xs leading-relaxed text-muted">
+          {unavailable ?? (pipeline
+            ? "Pipelines are queue only. This installation requires a separate start, even for one stage."
+            : managed ? "This job will wait for managed approval."
+            : automatic ? "Map will request an automatic start. Check the job board for confirmation."
+            : "Queue only. This job requires a separate start.")}
         </p>
+        {issue && <QueueFeedback issue={issue} dismiss={dismissIssue} />}
       </div>
     </div>
   );

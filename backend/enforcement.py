@@ -9,6 +9,7 @@ Legacy authorization and engagement status remain visible as warnings.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Iterable, Optional
 
@@ -85,6 +86,8 @@ def check(
     capability: str,
     targets: Iterable[str],
     now: Optional[datetime] = None,
+    *,
+    stage: int | None = None,
 ) -> Optional[policy.PolicyDecision]:
     """Evaluate the engagement and its targets. Returns None when nothing is flagged.
 
@@ -93,26 +96,35 @@ def check(
     candidate = build_input(engagement, capability, db, now=now)
     advisory = policy.evaluate_engagement(candidate)
     if advisory.reason == policy.STOP_WORK_ACTIVE:
-        _deny(advisory)
+        _deny(advisory, stage)
 
     window = policy.evaluate_window(candidate)
     if window is not None:
-        _deny(window)
+        _deny(window, stage)
     if candidate.scope_rules:
         for target in targets:
             decision = policy.evaluate_scope(candidate, target)
             if not decision.allowed:
-                if decision.reason == policy.TARGET_OUT_OF_SCOPE:
-                    _, host = policy.normalize_target(target)
-                    decision = policy.PolicyDecision(False, decision.reason,
-                                                     f"No in-scope rule matches target '{host}'.")
-                _deny(decision)
+                _deny(decision, stage, target)
 
     return None if advisory.allowed else advisory
 
 
-def _deny(decision: policy.PolicyDecision) -> None:
-    raise HTTPException(
-        status_code=403,
-        detail={"error": decision.reason, "reason": decision.reason, "message": decision.detail},
-    )
+def _deny(decision: policy.PolicyDecision, stage: int | None, target: str = "") -> None:
+    detail = {"error": decision.reason, "reason": decision.reason, "message": decision.detail}
+    if stage is not None:
+        detail["stage"] = stage
+    if decision.reason in (policy.TARGET_OUT_OF_SCOPE, policy.TARGET_EXCLUDED):
+        # Keep URLs, query strings and raw exclusion entries out of error responses.
+        # This only formats an existing denial. Policy evaluates the original target.
+        _, host = policy.normalize_target(re.split(r"[?#]", target, maxsplit=1)[0])
+        label = "This target"
+        if re.fullmatch(r"[a-z0-9._:-]{1,253}", host):
+            detail["host"] = host
+            label = f"Host '{host}'"
+        detail["message"] = (
+            f"{label} matches an out-of-scope entry."
+            if decision.reason == policy.TARGET_EXCLUDED
+            else f"{label} is outside the saved scope for this engagement."
+        )
+    raise HTTPException(status_code=403, detail=detail)

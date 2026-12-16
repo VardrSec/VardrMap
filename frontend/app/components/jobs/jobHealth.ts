@@ -18,3 +18,48 @@ export function runningJobNeedsReview(
   return Number.isFinite(startedMs) && Number.isFinite(nowMs)
     && nowMs - startedMs >= RUNNING_REVIEW_AFTER_MS;
 }
+
+// Only group complete, unambiguous linear chains. Never infer order from names
+// or timestamps. A partial page, missing predecessor or cycle stays inspectable.
+export function jobGroups(jobs: ScanJobUI[]): ScanJobUI[][] {
+  const successor = new Map<string, ScanJobUI | null>();
+  for (const job of jobs) {
+    if (job.dependsOn) successor.set(job.dependsOn, successor.has(job.dependsOn) ? null : job);
+  }
+  const groups = new Map<string, ScanJobUI[]>();
+  for (const root of jobs) {
+    if (root.dependsOn || !successor.has(root.id)) continue;
+    const chain = [root];
+    const seen = new Set([root.id]);
+    let next = successor.get(root.id);
+    while (next && !seen.has(next.id)) {
+      chain.push(next);
+      seen.add(next.id);
+      next = successor.get(next.id);
+    }
+    if (next === undefined) for (const stage of chain) groups.set(stage.id, chain);
+  }
+  const emitted = new Set<ScanJobUI[]>();
+  const rows: ScanJobUI[][] = [];
+  for (const job of jobs) {
+    const group = groups.get(job.id);
+    if (!group) rows.push([job]);
+    else if (!emitted.has(group)) {
+      emitted.add(group);
+      rows.push(group);
+    }
+  }
+  return rows;
+}
+
+export function waitingReason(job: ScanJobUI, previous?: ScanJobUI): string {
+  if (job.dashboardRunState === "held") return "On hold. Check the original run.";
+  if (job.dashboardRunState === "expired") return "Run authorization expired";
+  if (job.dashboardRunState === "authorized") return "Waiting for installation";
+  if (job.dashboardRunState === "dispatched") return "Dispatched. Start unconfirmed.";
+  if (job.requiresManagedAuthorization) return "Managed job. Check approval status.";
+  if (job.dependsOn && !previous) return "Dependency status unavailable";
+  if (previous?.status === "failed") return "Blocked by a failed stage";
+  if (previous && previous.status !== "done") return "Waiting for the previous stage";
+  return "Queued. Start unconfirmed.";
+}

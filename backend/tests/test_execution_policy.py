@@ -178,6 +178,35 @@ def test_recon_sourced_job_is_denied_when_a_recon_host_is_out_of_scope(
     assert res.status_code == 403
     assert res.json()["detail"]["reason"] == "target_out_of_scope"
     assert "leaked.example.net" in res.json()["detail"]["message"]
+    assert res.json()["detail"]["host"] == "leaked.example.net"
+    assert "stage" not in res.json()["detail"]
+
+
+@pytest.mark.parametrize("stage", [1, 2])
+def test_pipeline_scope_refusal_identifies_stage_and_writes_nothing(
+    client, auth_headers, engagement, stage
+):
+    _add_recon(engagement, "outside.test")
+    stages = [{"tool_type": "httpx", "target_source": "scope"}] * (stage - 1)
+    stages.append({"tool_type": "httpx", "target_source": "recon"})
+    res = client.post(f"/programs/{engagement}/pipelines",
+                      json={"stages": stages}, headers=auth_headers)
+    assert res.status_code == 403
+    detail = res.json()["detail"]
+    assert detail["stage"] == stage
+    assert detail["host"] == "outside.test"
+    assert detail["reason"] == "target_out_of_scope"
+    assert _job_count(engagement) == 0
+
+
+def test_scope_refusal_never_echoes_url_query(client, auth_headers, engagement):
+    _add_recon(engagement, "outside.test?token=private")
+    res = client.post(f"/programs/{engagement}/jobs",
+                      json={"tool_type": "httpx", "target_source": "recon"},
+                      headers=auth_headers)
+    assert res.status_code == 403
+    assert "private" not in res.text
+    assert res.json()["detail"]["reason"] == "target_out_of_scope"
 
 
 def test_recon_sourced_job_is_clean_when_every_host_is_in_scope(
@@ -231,6 +260,7 @@ def test_excluded_target_is_denied_even_with_matching_include(client, auth_heade
     res = _create_job(client, auth_headers, engagement)
     assert res.status_code == 403
     assert res.json()["detail"]["reason"] == "target_excluded"
+    assert res.json()["detail"]["host"] == "acme.com"
 
 
 def test_a_warned_job_is_still_queued(client, auth_headers, engagement):

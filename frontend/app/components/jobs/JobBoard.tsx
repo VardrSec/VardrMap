@@ -1,7 +1,7 @@
 "use client";
 
 import AssessmentBadge from "./AssessmentBadge";
-import { runningJobNeedsReview } from "./jobHealth";
+import { jobGroups, runningJobNeedsReview, waitingReason } from "./jobHealth";
 import type { ScanJobUI } from "../../types";
 import { TOOLS, fmtAgo, fmtDur } from "./mockData";
 
@@ -61,7 +61,8 @@ function TrashButton({ onClick }: { onClick: (e: React.MouseEvent) => void }) {
   );
 }
 
-function StreamCard({ job, accent, nowMs, active, onClick, onDelete }: {
+function StreamCard({ job, previous, accent, nowMs, active, onClick, onDelete }: {
+  previous?: ScanJobUI;
   job: ScanJobUI; accent: string; nowMs: number; active: boolean; onClick: () => void; onDelete: () => void;
 }) {
   const sc = job.status === "running" ? accent : STATUS_META[job.status]?.color ?? "#94a3b8";
@@ -82,20 +83,20 @@ function StreamCard({ job, accent, nowMs, active, onClick, onDelete }: {
         </div>
         <div className="mt-1.5 flex items-center gap-2">
           <StatusChip status={job.status} accent={accent} needsReview={needsReview} /><AssessmentBadge job={job} />
-          {job.status === "running" ? (
+          {job.status === "running" && job.progress !== null ? (
             <div className="flex flex-1 items-center gap-2">
               <MiniBar progress={job.progress} color={sc} />
               <span className="font-mono text-[10px] tabular-nums" style={{ color: sc }}>{job.progress}%</span>
             </div>
           ) : job.status === "done" ? (
             <span className="font-mono text-[11px]" style={{ color: "#a6e3a1" }}>
-              {job.yield} {job.yieldKind} · {fmtDur(job.durationMs)}
+              {job.yield !== null && `${job.yield} ${job.yieldKind} · `}{fmtDur(job.durationMs)}
             </span>
           ) : job.status === "failed" ? (
             <span className="truncate font-mono text-[11px] text-[#f87171]">{job.error || "execution failed"}</span>
-          ) : (
-            <span className="font-mono text-[11px] text-muted">{job.targets} targets · awaiting runner</span>
-          )}
+          ) : job.status === "pending" ? (
+            <span className="font-mono text-[11px] text-muted">{waitingReason(job, previous)}</span>
+          ) : null}
         </div>
       </div>
       <TrashButton onClick={(e) => { e.stopPropagation(); onDelete(); }} />
@@ -104,11 +105,31 @@ function StreamCard({ job, accent, nowMs, active, onClick, onDelete }: {
 }
 
 function StreamView({ jobs, accent, nowMs, activeId, onSelect, onDelete }: ViewProps) {
+  function card(job: ScanJobUI, previous?: ScanJobUI) {
+    return <StreamCard key={job.id} job={job} previous={previous} accent={accent} nowMs={nowMs}
+      active={activeId === job.id} onClick={() => onSelect(job.id)} onDelete={() => onDelete(job.id)} />;
+  }
   return (
     <div className="space-y-2">
-      {jobs.map((j) => (
-        <StreamCard key={j.id} job={j} accent={accent} nowMs={nowMs} active={activeId === j.id} onClick={() => onSelect(j.id)} onDelete={() => onDelete(j.id)} />
-      ))}
+      {jobGroups(jobs).map(group => {
+        if (group.length === 1) return card(group[0]);
+        const completed = group.filter(stage => stage.status === "done").length;
+        const failed = group.some(stage => stage.status === "failed");
+        return (
+          <details key={group[0].id} className="rounded-xl border border-[#343434] p-3">
+            <summary className="cursor-pointer text-sm text-slate-200">
+              <span>Pipeline · {group.length} stages</span>
+              <span className="ml-3 text-xs text-muted">{completed} complete</span>
+              {failed && <span className="ml-3 text-xs text-red-300">Stage failed</span>}
+            </summary>
+            <ol className="mt-3 space-y-2">
+              {group.map((stage, index) => (
+                <li key={stage.id}>{card(stage, group[index - 1])}</li>
+              ))}
+            </ol>
+          </details>
+        );
+      })}
     </div>
   );
 }
@@ -129,11 +150,11 @@ function PipelineCard({ job, accent, nowMs, active, onClick, onDelete }: {
         <span className="ml-auto font-mono text-[9px] text-[#3a3a3a]">{fmtAgo(job.queuedAt)}</span>
         <TrashButton onClick={(e) => { e.stopPropagation(); onDelete(); }} />
       </div>
-      <div className="mt-1 font-mono text-[10px] text-muted">{job.source} · {job.targets} targets</div>
+      <div className="mt-1 font-mono text-[10px] text-muted">{job.source}{job.targets !== null && ` · ${job.targets} targets`}</div>
       <AssessmentBadge job={job} />
       {needsReview && <div className="mt-1 font-mono text-[10px] text-[#f9e2af]" title={RUNNING_REVIEW_HINT}>Check Runner</div>}
-      {job.status === "running" && <div className="mt-2"><MiniBar progress={job.progress} color={sc} /></div>}
-      {job.status === "done" && (
+      {job.status === "running" && job.progress !== null && <div className="mt-2"><MiniBar progress={job.progress} color={sc} /></div>}
+      {job.status === "done" && job.yield !== null && (
         <div className="mt-1.5 font-mono text-[10px] text-[#a6e3a1]">+{job.yield} {job.yieldKind}</div>
       )}
       {job.status === "failed" && (
@@ -205,15 +226,15 @@ function TableView({ jobs, accent, nowMs, activeId, onSelect, onDelete }: ViewPr
                 <td className="px-3 py-2.5 font-mono text-[11px] text-[#94a3b8]">{j.source}</td>
                 <td className="px-3 py-2.5"><StatusChip status={j.status} accent={accent} needsReview={runningJobNeedsReview(j, nowMs)} /><AssessmentBadge job={j} /></td>
                 <td className="px-3 py-2.5">
-                  <div className="flex items-center gap-2">
+                  {j.progress === null ? "—" : <div className="flex items-center gap-2">
                     <div className="w-16"><MiniBar progress={j.progress} color={sc} /></div>
                     <span className="font-mono text-[10px] tabular-nums text-muted">{j.progress}%</span>
-                  </div>
+                  </div>}
                 </td>
-                <td className="px-3 py-2.5 font-mono text-[11px] tabular-nums text-[#94a3b8]">{j.targets}</td>
+                <td className="px-3 py-2.5 font-mono text-[11px] tabular-nums text-[#94a3b8]">{j.targets ?? "—"}</td>
                 <td className="px-3 py-2.5 font-mono text-[11px] tabular-nums"
                   style={{ color: j.status === "done" ? "#a6e3a1" : "var(--color-muted)" }}>
-                  {j.status === "done" ? `+${j.yield}` : "—"}
+                  {j.status === "done" && j.yield !== null ? `+${j.yield}` : "—"}
                 </td>
                 <td className="px-3 py-2.5 font-mono text-[11px] tabular-nums text-muted">
                   {j.durationMs ? fmtDur(j.durationMs) : "—"}

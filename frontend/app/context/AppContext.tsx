@@ -33,6 +33,9 @@ function normalizeEngagement(raw: unknown): Engagement {
     engagement_status:    (p.engagement_status as EngagementStatus) ?? "active",
     starts_at:            String(p.starts_at ?? ""),
     ends_at:              String(p.ends_at ?? ""),
+    stop_work_at:         typeof p.stop_work_at === "string" ? p.stop_work_at : undefined,
+    stop_work_reason:     typeof p.stop_work_reason === "string" ? p.stop_work_reason : undefined,
+    max_request_rate:     typeof p.max_request_rate === "number" ? p.max_request_rate : null,
     scope: {
       in:  Array.isArray(scope.in)  ? scope.in  : [],
       out: Array.isArray(scope.out) ? scope.out : [],

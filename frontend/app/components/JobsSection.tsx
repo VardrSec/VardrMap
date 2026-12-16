@@ -10,6 +10,7 @@ import { TOOLS } from "./jobs/mockData";
 import Bridge from "./jobs/Bridge";
 import Telemetry from "./jobs/Telemetry";
 import Composer, { type QueueSpec } from "./jobs/Composer";
+import { queueIssue, unconfirmed, type QueueIssue } from "./jobs/QueueFeedback";
 import JobBoard from "./jobs/JobBoard";
 import Terminal from "./jobs/Terminal";
 
@@ -63,12 +64,13 @@ function mapToUI(job: ScanJob): ScanJobUI {
   const started    = job.started_at   ? new Date(job.started_at).getTime()   : null;
   const ended      = job.completed_at ? new Date(job.completed_at).getTime() : null;
   const durationMs = started && ended ? ended - started : null;
-  const progress   = job.status === "done" ? 100 : job.status === "running" ? 50 : 0;
+  // The job list has no measured percentage or target/result counts.
   const toolDef    = TOOLS[job.tool_type];
   return {
     id:        job.id,
     tool:      job.tool_type,
     source:    job.target_source,
+    dependsOn: job.depends_on,
     config:    job.config,
     assessment: job.assessment,
     localReview: Array.isArray(job.local_review_installations)
@@ -80,9 +82,9 @@ function mapToUI(job: ScanJob): ScanJobUI {
     runRequestedAt: job.run_requested_at,
     runRequestId: isRequestTimestamp(job.run_requested_at) ? job.run_request_id : undefined,
     status:    job.status as ScanJobUI["status"],
-    targets:   0,
-    progress,
-    yield:     0,
+    targets:   null,
+    progress:  job.status === "done" ? 100 : null,
+    yield:     null,
     yieldKind: toolDef?.yields ?? job.tool_type,
     queuedAt:  job.created_at   ?? new Date().toISOString(),
     startedAt: job.started_at,
@@ -94,9 +96,14 @@ function mapToUI(job: ScanJob): ScanJobUI {
   };
 }
 
-export default function JobsSection({
-  engagementId, defaultTool, prefillEpoch, hideHeader,
-}: { engagementId: string; defaultTool?: string; prefillEpoch?: number; hideHeader?: boolean }) {
+type JobsProps = { engagementId: string; defaultTool?: string; prefillEpoch?: number; hideHeader?: boolean };
+
+export default function JobsSection(props: JobsProps) {
+  // An engagement change must discard the previous draft, jobs and pending responses.
+  return <EngagementJobs key={props.engagementId} {...props} />;
+}
+
+function EngagementJobs({ engagementId, defaultTool, prefillEpoch, hideHeader }: JobsProps) {
   const { authFetch, selectedEngagement, navigate } = useAppContext();
   const scopeCount  = selectedEngagement?.scope.in.length ?? 0;
   const programName = selectedEngagement?.name            ?? "Active Engagement";
@@ -116,6 +123,9 @@ export default function JobsSection({
   const [loading,       setLoading]       = useState(true);
   const [runnerStatus,  setRunnerStatus]  = useState<RunnerStatus | null>(null);
   const [autoDispatch, setAutoDispatch] = useState(false);
+  const [statusUnknown, setStatusUnknown] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [issue, setIssue] = useState<QueueIssue | null>(null);
   const [lastPoll,      setLastPoll]      = useState(() => new Date().toISOString());
   const [activeId,      setActiveId]      = useState<string | null>(null);
   const [pulseKey,      setPulseKey]      = useState(0);
@@ -136,7 +146,6 @@ export default function JobsSection({
   // Live recon count for the Composer's queue card — refreshed every poll so it
   // reflects assets the runner just imported, not a stale engagement snapshot.
   const reconCount = liveRecon ?? selectedEngagement?.recon_count ?? 0;
-  useEffect(() => { setLiveRecon(null); }, [engagementId]);
 
   function flash(text: string) { setToast({ text, id: Date.now() }); }
   useEffect(() => {
@@ -153,6 +162,7 @@ export default function JobsSection({
     request: number;
     applied: number;
     ancillaryApplied: number;
+    submitting?: boolean;
     receipts: ReadonlyMap<string, RequestReceipt>;
   } | null>(null);
   useEffect(() => { jobsRef.current = jobs; }, [jobs]);
@@ -176,12 +186,14 @@ export default function JobsSection({
       setPulseKey((k) => k + 1);
     });
     let incoming: ScanJobUI[] | undefined;
+    let available = false;
     const receipts = new Map<string, RequestReceipt>();
     try {
       const jobsRes = await jobsResponse;
       const data = jobsRes.ok ? await jobsRes.json() : null;
-      if (Array.isArray(data?.jobs)) {
-        setAutoDispatch(data.auto_dispatch_available === true);
+      if (Array.isArray(data?.jobs) && data.jobs.every((job: ScanJob) =>
+        job && typeof job.id === "string" && (!job.program_id || job.program_id === engagementId))) {
+        available = data.auto_dispatch_available === true;
         incoming = data.jobs.map((job: ScanJob) => {
           const ui = mapToUI(job);
           if (job.program_id !== engagementId) return ui;
@@ -212,7 +224,9 @@ export default function JobsSection({
     // A newer in-flight request cannot starve this completion. A newer result
     // that already applied, including failure, cannot be replaced by it.
     scope.applied = request;
+    setStatusUnknown(!incoming);
     if (incoming) {
+      setAutoDispatch(available);
       scope.receipts = receipts;
       setJobs(previous => {
         const confirmed = new Map(previous.map(job => [job.id, job]));
@@ -268,6 +282,8 @@ export default function JobsSection({
         scope.applied = ++scope.request;
         scope.ancillaryApplied = scope.applied;
       }
+      setAutoDispatch(false);
+      setStatusUnknown(true);
       setJobs(clearLocalContexts);
     }
     window.addEventListener("offline", handleOffline);
@@ -328,43 +344,56 @@ export default function JobsSection({
     return () => clearTimeout(timerId);
   }, [loadJobs]);
 
+  // A second click must not duplicate a request. A lost reply may follow a commit.
+  async function submit(action: () => Promise<void>) {
+    const scope = jobsLoad.current;
+    if (!scope || scope.submitting || loading || statusUnknown) return;
+    scope.submitting = true;
+    setSubmitting(true);
+    setIssue(null);
+    try {
+      await action();
+    } catch {
+      if (scope === jobsLoad.current) setIssue(unconfirmed);
+    } finally {
+      scope.submitting = false;
+      if (scope === jobsLoad.current) setSubmitting(false);
+    }
+  }
+
   async function queueJob(spec: QueueSpec) {
     const contractRequired = spec.tool === "vardrgate_api_test" && spec.authorization_contract_required === true;
-    try {
-      const res = await authFetch(`/engagements/${engagementId}/jobs`, {
-        method: "POST",
-        body: JSON.stringify({
-          tool_type:     spec.tool,
-          target_source: spec.source,
-          config:        spec.config,
-          ...(autoDispatch && !contractRequired ? { auto_run: true } : {}),
-          ...(contractRequired ? { authorization_contract_required: true } : {}),
-        }),
-      });
-      if (!res.ok) {
-        // Stop-work is the only refusal left; its detail is an object, not a string.
-        const err = await res.json().catch(() => null) as
-          { detail?: string | { message?: string } } | null;
-        const reason = typeof err?.detail === "string" ? err.detail : err?.detail?.message;
-        flash(`Failed to queue job${reason ? `: ${reason}` : "."}`);
-        return;
-      }
-      const created: ScanJob & { warnings?: PolicyWarning[] } = await res.json();
-      const ui = mapToUI(created);
-      setJobs((p) => [ui, ...p]);
-      setActiveId(ui.id);
-      // Scope findings are advisory — the job is queued either way, but the
-      // operator should see what fell outside the recorded scope.
-      flash(
-        contractRequired
-          ? `Managed job ${created.id} queued. Separate operator approval is required before execution.${created.warnings?.length ? ` Warnings: ${created.warnings.map((w) => w.message).join(" ")}` : ""}`
-          : autoDispatch
-            ? "Job queued for automatic execution by this installation."
-          : created.warnings?.length
-            ? `Job queued with warnings: ${created.warnings.map((w) => w.message).join(" ")}`
-            : "Job queued. Run `vardrrunner jobs run` on your runner machine to execute it.",
-      );
-    } catch { flash("Failed to queue job."); }
+    const res = await authFetch(`/engagements/${engagementId}/jobs`, {
+      method: "POST",
+      body: JSON.stringify({
+        tool_type:     spec.tool,
+        target_source: spec.source,
+        config:        spec.config,
+        ...(autoDispatch && !contractRequired ? { auto_run: true } : {}),
+        ...(contractRequired ? { authorization_contract_required: true } : {}),
+      }),
+    });
+    if (!res.ok) {
+      setIssue(await queueIssue(res));
+      return;
+    }
+    const created: ScanJob & { warnings?: PolicyWarning[] } = await res.json();
+    if (!created.id || (created.program_id && created.program_id !== engagementId)) {
+      setIssue(unconfirmed);
+      return;
+    }
+    const ui = mapToUI(created);
+    setJobs((p) => [ui, ...p.filter(job => job.id !== ui.id)]);
+    setActiveId(ui.id);
+    flash(
+      contractRequired
+        ? `Managed job ${created.id} queued. Separate operator approval is required before execution.${created.warnings?.length ? ` Warnings: ${created.warnings.map((w) => w.message).join(" ")}` : ""}`
+        : autoDispatch
+          ? "Job queued for automatic execution by this installation."
+        : created.warnings?.length
+          ? `Job queued with warnings: ${created.warnings.map((w) => w.message).join(" ")}`
+          : "Job queued. Waiting for a separate start.",
+    );
   }
 
   // Recon pipeline, chained via depends_on. The Composer hands back the stages
@@ -372,29 +401,16 @@ export default function JobsSection({
   // The backend links depends_on sequentially, so a filtered list still chains.
   async function queuePipeline(stages: PipelineStage[]) {
     if (stages.length === 0) return;
-    try {
-      const res = await authFetch(`/engagements/${engagementId}/pipelines`, {
-        method: "POST",
-        body: JSON.stringify({
-          stages,
-        }),
-      });
-      if (!res.ok) {
-        // Stop-work refuses with an object detail; everything else is a string.
-        const err = await res.json().catch(() => null) as
-          { detail?: string | { message?: string } } | null;
-        const reason = typeof err?.detail === "string" ? err.detail : err?.detail?.message;
-        flash(`Failed to queue pipeline${reason ? `: ${reason}` : "."}`);
-        return;
-      }
-      await loadJobs();
-      const chain = stages.map((s) => s.tool_type).join(" → ");
-      flash(
-        stages.length === 1
-          ? `Queued ${chain}.`
-          : `Pipeline queued: ${chain} — each stage runs after its upstream stage completes.`,
-      );
-    } catch { flash("Failed to queue pipeline."); }
+    const res = await authFetch(`/engagements/${engagementId}/pipelines`, {
+      method: "POST",
+      body: JSON.stringify({ stages }),
+    });
+    if (!res.ok) {
+      setIssue(await queueIssue(res, stages.map(stage => stage.tool_type)));
+      return;
+    }
+    await loadJobs();
+    flash("Pipeline queued. Waiting for a separate start.");
   }
 
   async function previewJob(spec: { tool: string; source: string; config: Record<string, unknown> }): Promise<JobPreview | null> {
@@ -596,7 +612,8 @@ export default function JobsSection({
   const sorted       = [...jobs].sort((a, b) => new Date(b.queuedAt).getTime() - new Date(a.queuedAt).getTime());
   const activeJob    = jobs.find((j) => j.id === activeId) ?? null;
   const pendingJobs = jobs.filter((j) => j.status === "pending");
-  const legacyPendingCount = pendingJobs.filter((j) => !j.requiresManagedAuthorization).length;
+  const legacyPendingCount = pendingJobs.filter((j) =>
+    !j.requiresManagedAuthorization && !j.dashboardRunState && !j.runRequestedAt).length;
   const runningCount = jobs.filter((j) => j.status === "running").length;
   const busy         = runningCount > 0;
 
@@ -633,7 +650,12 @@ export default function JobsSection({
         onSetupRunner={() => navigate("settings")}
       />
 
-      <Telemetry jobs={jobs} accent={ACCENT} />
+      {statusUnknown ? (
+        <div role="status" className="rounded-lg border border-amber-400/40 p-3 text-sm text-amber-200">
+          Status unknown. The job board shows the last available records.
+          <button className="ml-3 underline" onClick={() => void loadJobs()}>Refresh status</button>
+        </div>
+      ) : <Telemetry jobs={jobs} accent={ACCENT} />}
 
       <div className="grid gap-5 xl:grid-cols-[320px_1fr]">
         <div className="space-y-5">
@@ -641,8 +663,17 @@ export default function JobsSection({
             key={`${defaultTool ?? ""}:${prefillEpoch ?? 0}`}
             accent={ACCENT}
             autoDispatch={autoDispatch}
-            onQueue={queueJob}
-            onPipeline={queuePipeline}
+            submitting={submitting}
+            issue={issue}
+            dismissIssue={() => setIssue(null)}
+            unavailable={loading ? "Checking job availability…"
+              : statusUnknown ? "Refresh status before submitting."
+              : selectedEngagement?.my_role === "viewer" ? "You have view-only access to this engagement."
+              : selectedEngagement?.stop_work_at ? "Stop-work is active for this engagement."
+              : selectedEngagement && !scopeCount ? "Add an in-scope asset in Scope before submitting."
+              : null}
+            onQueue={spec => void submit(() => queueJob(spec))}
+            onPipeline={stages => void submit(() => queuePipeline(stages))}
             onPreview={previewJob}
             profiles={profiles}
             testCases={testCases}
@@ -675,7 +706,7 @@ export default function JobsSection({
               onSelect={(id) => { setActiveId(id); pref("showTerminal", true); }}
               onDelete={deleteJob}
               onCopyLegacyRunCommand={copyLegacyRunCommand}
-              legacyPendingCount={legacyPendingCount}
+              legacyPendingCount={statusUnknown ? 0 : legacyPendingCount}
             />
           )}
 

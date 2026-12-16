@@ -1479,7 +1479,7 @@ describe("JobsSection", () => {
     await screen.findByText("Queue a Job");
     expect(screen.queryByRole("button", { name: "daily" })).not.toBeInTheDocument();
     expect(screen.queryByText("Recurrence")).not.toBeInTheDocument();
-    expect(screen.getByText(/Queued jobs run when you run/)).toBeInTheDocument();
+    expect(await screen.findByText(/Queue only. This job requires a separate start/)).toBeVisible();
   });
 
   it("sends the request rate and custom headers with a queued job", async () => {

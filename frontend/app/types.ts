@@ -240,6 +240,7 @@ export type ManagedApprovalObservation = {
 };
 
 export type ScanJob = {
+  depends_on?: string | null;
   managed_approval?: ManagedApprovalObservation;
   run_requested_at?: string | null;
   run_request_id?: string;
@@ -287,6 +288,7 @@ export type ToolDef = {
 };
 
 export type ScanJobUI = {
+  dependsOn?: string | null;
   localReview?: { engagementId: string; installations: string[]; disabled: boolean };
   localContext?: { engagementId: string; installations: LocalContextInstallation[] };
   ordinaryReview?: ScanJobUI["localContext"];
@@ -303,9 +305,9 @@ export type ScanJobUI = {
   source: string;
   config: Record<string, unknown>;
   status: "pending" | "running" | "done" | "failed";
-  targets: number;
-  progress: number;
-  yield: number;
+  targets: number | null;
+  progress: number | null;
+  yield: number | null;
   yieldKind: string;
   queuedAt: string;
   startedAt: string | null;

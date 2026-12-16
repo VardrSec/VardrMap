@@ -478,7 +478,7 @@ export default function Terminal({
             <span className="font-mono text-sm font-semibold text-[#f1f5f9]">{tool?.label || job.tool}</span>
             {!isManagedGate && <span className="font-mono text-[11px] text-[#3a3a3a]">{job.id}</span>}
           </div>
-          <div className="font-mono text-[10px] text-muted">{job.source} · {job.targets} targets</div>
+          <div className="font-mono text-[10px] text-muted">{job.source}{job.targets !== null && ` · ${job.targets} targets`}</div>
         </div>
         <span className="ml-auto flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[10px] uppercase tracking-widest"
           style={{ color: statusColor, borderColor: `${statusColor}55` }}>
@@ -572,20 +572,19 @@ export default function Terminal({
         engagementId={engagementId} requestId={job.runRequestId} statusClock={statusClock}
         ordinaryFullRequest={isFull && !isManagedGate && Boolean(job.runRequestId)} />
 
-      {/* progress strip */}
-      <div className="flex items-center gap-3 border-b border-[#2e2e2e] bg-[#161616] px-4 py-2">
+      {job.progress !== null && <div className="flex items-center gap-3 border-b border-[#2e2e2e] bg-[#161616] px-4 py-2">
         <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#2e2e2e]">
           <div className="h-full rounded-full transition-all duration-300"
             style={{ width: `${job.progress}%`, backgroundColor: statusColor }} />
         </div>
         <span className="font-mono text-[11px] tabular-nums" style={{ color: statusColor }}>{job.progress}%</span>
         {job.status === "done" && (
-          <span className="font-mono text-[11px] text-[#a6e3a1]">{job.yield} {job.yieldKind} · {fmtDur(job.durationMs)}</span>
+          <span className="font-mono text-[11px] text-[#a6e3a1]">{job.yield !== null && `${job.yield} ${job.yieldKind} · `}{fmtDur(job.durationMs)}</span>
         )}
         {job.status === "running" && (
           <span className="font-mono text-[11px] text-muted">live</span>
         )}
-      </div>
+      </div>}
 
       {/* console */}
       <div
@@ -595,7 +594,7 @@ export default function Terminal({
       >
         {lines.length === 0 ? (
           <div className="flex items-center gap-2 text-muted">
-            {isManagedGate && job.status === "pending" ? "No Runner output has been recorded for this job." : (
+            {isManagedGate || job.status !== "pending" ? "No Runner output has been recorded for this job." : (
               <>
                 <span className="h-1.5 w-1.5 animate-pulse rounded-full" style={{ backgroundColor: accent }} />
                 waiting for runner to claim job…
