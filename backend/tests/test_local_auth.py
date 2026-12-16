@@ -1579,7 +1579,7 @@ def test_single_queue_action_binds_operator_and_refuses_logout_or_scope_change(l
         assert grant.owner_id == owner and grant.binding == binding and grant.redeemed_at is None
     host = {"Authorization": "Bearer " + contact_token, "X-Contact-Identity": f"{contact_id}:{binding}"}
     launch = client.post("/installation/dashboard-run/next", headers=host).json()["launch"]
-    assert launch["job_id"] == job_id
+    assert launch["job_id"] == job_id and launch["target"] == "example.test"
     assert client.post("/installation/dashboard-run/next", headers=host).json() == {"launch": None}
     delegated = {"Authorization": "Bearer " + launch["key"]}
     path = f"{endpoint}/{job_id}/ordinary-launch/{binding}"
@@ -1651,7 +1651,7 @@ def test_dashboard_authority_is_separate_single_use_and_job_scoped(
     response = client.post(dispatch, headers=host)
     assert response.is_success and response.headers["cache-control"] == "no-store"
     launch = response.json()["launch"]
-    assert launch["job_id"] == job and launch["binding"] == binding
+    assert launch["job_id"] == job and launch["binding"] == binding and launch["target"] == target
     assert client.post(dispatch, headers=host).json() == {"launch": None}
     with sessions() as db:
         grant = db.get(DashboardRunAuthority, job)

@@ -105,7 +105,7 @@ def redeem_dashboard_run(response: Response, contact: ApiKey = Depends(_host_con
         db.commit()
         return {"launch": None}
     try:
-        authority.validate_start(db, grant, lock=True)
+        _, target = authority.validate_start(db, grant, lock=True)
     except HTTPException:
         # An invalid, unredeemed selection must not starve later valid jobs.
         # Retire it without issuing a token or opening a replay path.
@@ -130,7 +130,7 @@ def redeem_dashboard_run(response: Response, contact: ApiKey = Depends(_host_con
     )).one()
     launch = {"job_id": grant.job_id, "engagement_id": grant.engagement_id, "binding": grant.binding,
               "requested_at": audit.timestamp.replace(tzinfo=timezone.utc).isoformat(), "profile": authority.PROFILE,
-              "key": token}
+              "key": token, "target": target}
     db.query(ApiKey).filter_by(id=contact.id).update({ApiKey.contact_dashboard_dispatch_expires: None}, synchronize_session=False)
     db.commit()
     return {"launch": launch}
