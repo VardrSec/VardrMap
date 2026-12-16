@@ -253,6 +253,7 @@ export type ScanJob = {
   managed_review_disabled?: boolean;
   authorization_contract_required?: boolean;
   id: string; program_id: string; tool_type: string; target_source: string;
+  depends_on?: string | null;
   config: Record<string, unknown>; status: string;
   created_at: string | null; started_at: string | null; completed_at: string | null;
   error_message: string;
@@ -287,6 +288,7 @@ export type ToolDef = {
 };
 
 export type ScanJobUI = {
+  dependsOn?: string | null;
   localReview?: { engagementId: string; installations: string[]; disabled: boolean };
   localContext?: { engagementId: string; installations: LocalContextInstallation[] };
   ordinaryReview?: ScanJobUI["localContext"];

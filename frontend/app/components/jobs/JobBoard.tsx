@@ -94,7 +94,7 @@ function StreamCard({ job, accent, nowMs, active, onClick, onDelete }: {
           ) : job.status === "failed" ? (
             <span className="truncate font-mono text-[11px] text-[#f87171]">{job.error || "execution failed"}</span>
           ) : (
-            <span className="font-mono text-[11px] text-muted">{job.targets} targets · awaiting runner</span>
+            <span className="font-mono text-[11px] text-muted">{job.dependsOn && job.dashboardRunState ? "waiting for previous stage" : job.dashboardRunState ? "awaiting installation" : `${job.targets} targets · awaiting runner`}</span>
           )}
         </div>
       </div>

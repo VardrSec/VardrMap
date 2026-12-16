@@ -603,7 +603,7 @@ def test_pipeline_cannot_silently_drop_contract_requirement(specimen, at_stage):
         authorization_contract_required=not at_stage,
     )
     with pytest.raises(HTTPException) as denied:
-        create_pipeline("eng-1", body, {"github_id": "owner-1", "scope": "full"}, s["db"])
+        create_pipeline("eng-1", body, None, {"github_id": "owner-1", "scope": "full"}, s["db"])
     assert denied.value.status_code == 400
     assert s["db"].query(ScanJob).count() == 1
 

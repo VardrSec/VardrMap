@@ -1601,6 +1601,65 @@ def test_single_queue_action_binds_operator_and_refuses_logout_or_scope_change(l
         assert db.get(DashboardRunAuthority, next_job.json()["id"]).redeemed_at is None
 
 
+def test_signed_in_pipeline_runs_stages_without_another_operator_action(local_setup, monkeypatch):
+    from models import DashboardRunAuthority, ReconItem, ScopeItem
+
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    assert login(client).is_success
+    monkeypatch.setenv("VARDRMAP_DASHBOARD_RUN_AUTHORITY", "1")
+    monkeypatch.setenv("VARDRMAP_AUTO_DISPATCH", "1")
+    engagement_id, binding = str(uuid.uuid4()), "a" * 64
+    contact_token = "vmct_" + secrets.token_urlsafe(32)
+    with sessions() as db:
+        contact = ApiKey(github_id=owner, scope="contact", installation_binding=binding,
+                         key_hash=hashlib.sha256(contact_token.encode()).hexdigest(),
+                         contact_dashboard_dispatch_expires=datetime.now(timezone.utc) + timedelta(seconds=30))
+        db.add_all([Engagement(id=engagement_id, name="Pipeline", owner_github_id=owner), contact,
+                    ScopeItem(program_id=engagement_id, value="*.example.test", kind="domain", scope_type="in"),
+                    ScopeItem(program_id=engagement_id, value="blocked.example.test", kind="domain", scope_type="out")])
+        db.commit()
+        contact_id = contact.id
+    result = client.post(f"/engagements/{engagement_id}/pipelines", headers=csrf_headers(client), json={
+        "auto_run": True, "stages": [
+            {"tool_type": "subfinder", "target_source": "scope"},
+            {"tool_type": "httpx", "target_source": "recon"},
+            {"tool_type": "nuclei", "target_source": "recon"},
+        ],
+    })
+    assert result.status_code == 201, result.text
+    first, second, third = (item["id"] for item in result.json()["jobs"])
+    host = {"Authorization": "Bearer " + contact_token, "X-Contact-Identity": f"{contact_id}:{binding}"}
+    with sessions() as db:
+        assert db.get(DashboardRunAuthority, first).pipeline
+        assert db.get(DashboardRunAuthority, second).pipeline
+        assert db.get(DashboardRunAuthority, third).pipeline
+    initial = client.post("/installation/dashboard-run/next", headers=host)
+    assert initial.is_success, initial.text
+    assert initial.json()["launch"]["job_id"] == first
+    assert client.post("/installation/dashboard-run/next", headers=host).json() == {"launch": None}
+    assert client.post("/auth/local/logout", headers=csrf_headers(client)).is_success
+    with sessions() as db:
+        db.get(ScanJob, first).status = "done"
+        db.add_all([ReconItem(program_id=engagement_id, url="https://ok.example.test/", status_code=200),
+                    ReconItem(program_id=engagement_id, url="https://blocked.example.test/", status_code=200)])
+        db.commit()
+    following = client.post("/installation/dashboard-run/next", headers=host)
+    assert following.is_success, following.text
+    assert following.json()["launch"]["job_id"] == second
+    assert following.json()["launch"]["target"] == ["https://ok.example.test/"]
+    assert client.post("/installation/dashboard-run/next", headers=host).json() == {"launch": None}
+    with sessions() as db:
+        db.get(ScanJob, second).status = "done"
+        db.query(ScopeItem).filter_by(program_id=engagement_id, scope_type="in").update(
+            {"value": "*.changed.test"})
+        db.commit()
+    assert client.post("/installation/dashboard-run/next", headers=host).json() == {"launch": None}
+    with sessions() as db:
+        assert db.get(ScanJob, third).status == "failed"
+        assert db.get(DashboardRunAuthority, third).redeemed_at is None
+
+
 @pytest.mark.parametrize("tool,scope,kind,options,target", [
     ("httpx", "example.test", "domain", {}, "example.test"),
     ("subfinder", "*.example.test", "domain", {}, "example.test"),

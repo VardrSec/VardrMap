@@ -583,7 +583,7 @@ export default function Composer({ accent, autoDispatch, onQueue, onPipeline, on
         </div>
 
         <p className="text-center text-[10px] text-muted">
-          {autoDispatch && !pipeline ? "This job starts automatically on this installation." : <>
+          {autoDispatch ? "This selection starts automatically on this installation." : <>
             Queued jobs run when you run <span className="font-mono">vardrrunner jobs run</span> on your runner machine.
           </>}
         </p>
