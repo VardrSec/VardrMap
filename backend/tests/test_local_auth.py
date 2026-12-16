@@ -1547,6 +1547,60 @@ def test_cookie_csrf_preflight_allows_only_configured_origins(local_setup):
     assert "access-control-allow-origin" not in response.headers
 
 
+def test_single_queue_action_binds_operator_and_refuses_logout_or_scope_change(local_setup, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from models import DashboardRunAuthority, ScopeItem
+
+    client, sessions = local_setup
+    owner = initialize(sessions)
+    assert login(client).is_success
+    csrf = csrf_headers(client)
+    engagement_id, binding = str(uuid.uuid4()), "a" * 64
+    contact_token = "vmct_" + secrets.token_urlsafe(32)
+    with sessions() as db:
+        contact = ApiKey(github_id=owner, scope="contact", installation_binding=binding,
+                         key_hash=hashlib.sha256(contact_token.encode()).hexdigest(),
+                         contact_dashboard_dispatch_expires=datetime.now(timezone.utc) + timedelta(seconds=30))
+        db.add_all([Engagement(id=engagement_id, name="One action", owner_github_id=owner),
+                    ScopeItem(program_id=engagement_id, value="example.test", kind="domain", scope_type="in"), contact])
+        db.commit()
+        contact_id = contact.id
+    endpoint = f"/engagements/{engagement_id}/jobs"
+    payload = {"tool_type": "httpx", "target_source": "scope", "config": {}, "auto_run": True}
+    assert client.post(endpoint, headers=csrf, json=payload).status_code == 404
+    monkeypatch.setenv("VARDRMAP_DASHBOARD_RUN_AUTHORITY", "1")
+    monkeypatch.setenv("VARDRMAP_AUTO_DISPATCH", "1")
+    queued = client.post(endpoint, headers=csrf, json=payload)
+    assert queued.is_success, queued.text
+    job_id = queued.json()["id"]
+    assert queued.json()["queued_by"] == owner
+    with sessions() as db:
+        grant = db.get(DashboardRunAuthority, job_id)
+        assert grant.owner_id == owner and grant.binding == binding and grant.redeemed_at is None
+    host = {"Authorization": "Bearer " + contact_token, "X-Contact-Identity": f"{contact_id}:{binding}"}
+    launch = client.post("/installation/dashboard-run/next", headers=host).json()["launch"]
+    assert launch["job_id"] == job_id
+    assert client.post("/installation/dashboard-run/next", headers=host).json() == {"launch": None}
+    delegated = {"Authorization": "Bearer " + launch["key"]}
+    path = f"{endpoint}/{job_id}/ordinary-launch/{binding}"
+    assert client.get(path, headers=delegated, params={"requested_at": launch["requested_at"]}).is_success
+    assert client.post("/auth/local/logout", headers=csrf).is_success
+    assert client.get(path, headers=delegated, params={"requested_at": launch["requested_at"]}).status_code == 404
+    assert login(client).is_success
+    csrf = csrf_headers(client)
+    with sessions() as db:
+        db.query(ApiKey).filter_by(id=contact_id).update({"contact_dashboard_dispatch_expires": datetime.now(timezone.utc) + timedelta(seconds=30)})
+        db.commit()
+    next_job = client.post(endpoint, headers=csrf, json=payload)
+    assert next_job.is_success, next_job.text
+    with sessions() as db:
+        db.query(ScopeItem).filter_by(program_id=engagement_id).update({"scope_type": "out"})
+        db.commit()
+    assert client.post("/installation/dashboard-run/next", headers=host).json() == {"launch": None}
+    with sessions() as db:
+        assert db.get(DashboardRunAuthority, next_job.json()["id"]).redeemed_at is None
+
+
 @pytest.mark.parametrize("tool,scope,kind,options,target", [
     ("httpx", "example.test", "domain", {}, "example.test"),
     ("subfinder", "*.example.test", "domain", {}, "example.test"),

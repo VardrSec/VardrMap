@@ -555,6 +555,7 @@ class ScanJob(Base):
     id = Column(String, primary_key=True, default=new_uuid)
     program_id = Column(String, ForeignKey("programs.id", ondelete="CASCADE"), nullable=False, index=True)
     owner_github_id = Column(String, nullable=False, index=True)
+    queued_by = Column(String, nullable=True)  # immutable local operator at queue time
     tool_type = Column(String(20), nullable=False)          # see routers/jobs.py _VALID_TOOLS
     target_source = Column(String(20), nullable=False)      # "scope" or "recon"
     config = Column(JSON, nullable=True)                    # tool-specific options

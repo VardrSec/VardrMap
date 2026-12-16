@@ -49,6 +49,8 @@ def authorize_dashboard_run(program_id: UUID, job_id: UUID, body: DashboardReque
     ).filter(ApiKey.contact_dashboard_dispatch_expires > control.now()).first()
     if engagement is None or job is None or contact is None:
         raise authority.unavailable()
+    if job.queued_by is not None and job.queued_by != owner:
+        raise authority.unavailable()
     require_engagement_owner(engagement, user)
     if db.get(DashboardRunAuthority, job.id) is not None:
         raise HTTPException(409, "Dashboard authorization already recorded; inspect the original job")
@@ -102,7 +104,16 @@ def redeem_dashboard_run(response: Response, contact: ApiKey = Depends(_host_con
             raise authority.unavailable()
         db.commit()
         return {"launch": None}
-    authority.validate_start(db, grant, lock=True)
+    try:
+        authority.validate_start(db, grant, lock=True)
+    except HTTPException:
+        # An invalid, unredeemed selection must not starve later valid jobs.
+        # Retire it without issuing a token or opening a replay path.
+        db.query(DashboardRunAuthority).filter_by(job_id=grant.job_id, redeemed_at=None).update(
+            {DashboardRunAuthority.start_expires_at: control.now()}, synchronize_session=False,
+        )
+        db.commit()
+        return {"launch": None}
     token = authority.TOKEN_PREFIX + secrets.token_urlsafe(32)
     now = control.now()
     changed = db.query(DashboardRunAuthority).filter_by(
