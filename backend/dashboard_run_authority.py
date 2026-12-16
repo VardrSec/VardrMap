@@ -104,13 +104,17 @@ def selected_targets(raw, job, candidate):
     return targets
 
 
-def recon_targets(db, job, candidate):
+def recon_targets(db, job, candidate, *, before=None):
     """Resolve exactly the rows and order returned by the Runner recon endpoint."""
     config = job.config or {}
     limit = config.get("limit", 100)
     if type(limit) is not int or not 1 <= limit <= 500:
         raise HTTPException(409, "Dashboard recon selection exceeds the 500 target limit")
     rows = db.query(ReconItem).filter_by(program_id=job.program_id)
+    if before is not None:
+        # A running job may import new recon rows. They must not silently
+        # enlarge (or reorder) the target selection that was handed to Runner.
+        rows = rows.filter(ReconItem.created_at <= before)
     if config.get("status_code") is not None:
         rows = rows.filter(ReconItem.status_code == config["status_code"])
     rows = rows.order_by(ReconItem.status_code.is_(None), ReconItem.id).limit(limit).all()
@@ -120,7 +124,7 @@ def recon_targets(db, job, candidate):
                              and policy.evaluate_scope(candidate, value).allowed], job, candidate)
 
 
-def snapshot(db, job, engagement, *, queued=False):
+def snapshot(db, job, engagement, *, queued=False, recon_before=None):
     """Bind the selected tool, its saved options, and its exact resolved target."""
     if (engagement.max_request_rate is not None or engagement.concurrency_limit is not None
             or engagement.target_limit is not None or engagement.duration_limit is not None
@@ -166,7 +170,7 @@ def snapshot(db, job, engagement, *, queued=False):
         target = urls[0]
     else:
         if job.target_source == "recon":
-            targets = recon_targets(db, job, candidate)
+            targets = recon_targets(db, job, candidate, before=recon_before)
         else:
             raw = [r.value for r in rules if not r.excluded and not r.value.startswith(("*.", "*"))
                    and policy.evaluate_scope(candidate, r.value).allowed]
@@ -215,7 +219,7 @@ def validate_start(db, grant, *, lock=False):
             id=job.depends_on, program_id=job.program_id, status="done").scalar() is None):
         raise unavailable()
     try:
-        digest, target = snapshot(db, job, engagement, queued=grant.queued)
+        digest, target = snapshot(db, job, engagement, queued=grant.queued, recon_before=grant.redeemed_at)
     except HTTPException:
         raise unavailable() from None
     if digest != grant.snapshot_hash:
@@ -275,6 +279,7 @@ def still_current(db, grant, job):
             or active_contact(db, grant).first() is None):
         return False
     try:
-        return snapshot(db, job, job.engagement, queued=grant.queued)[0] == grant.snapshot_hash
+        return snapshot(db, job, job.engagement, queued=grant.queued,
+                        recon_before=grant.redeemed_at)[0] == grant.snapshot_hash
     except HTTPException:
         return False

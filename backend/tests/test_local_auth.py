@@ -1650,6 +1650,11 @@ def test_signed_in_pipeline_runs_stages_without_another_operator_action(local_se
     assert following.json()["launch"]["target"] == ["https://ok.example.test/"]
     assert client.post("/installation/dashboard-run/next", headers=host).json() == {"launch": None}
     with sessions() as db:
+        import dashboard_run_authority as authority
+        db.add(ReconItem(program_id=engagement_id, url="https://new.example.test/", status_code=200,
+                         created_at=datetime.now(timezone.utc) + timedelta(seconds=1)))
+        db.commit()
+        assert authority.still_current(db, db.get(DashboardRunAuthority, second), db.get(ScanJob, second))
         db.get(ScanJob, second).status = "done"
         db.query(ScopeItem).filter_by(program_id=engagement_id, scope_type="in").update(
             {"value": "*.changed.test"})
