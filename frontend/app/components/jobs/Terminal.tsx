@@ -218,7 +218,7 @@ function ExecutionStatus({ jobId, engagementId, requestId, ordinaryFullRequest, 
             || typeof execution.association_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(execution.association_sha256)
             || (original !== null && (execution.binding !== original.binding || execution.run_id !== original.run_id
               || execution.association_sha256 !== original.association_sha256)))) {
-        reportFault("Map returned a different Ordinary execution receipt.", true);
+        reportFault("Map returned a different Full execution receipt.", true);
         return;
       }
       const ordinaryStopConfirmed = execution !== undefined && stop?.run_id === execution.run_id
@@ -227,7 +227,7 @@ function ExecutionStatus({ jobId, engagementId, requestId, ordinaryFullRequest, 
         && typeof stop.reason === "string" && stop.reason.length > 0 && stop.reason.length <= 128;
       if ((ordinaryFullRequest && state === "cancelled" && !ordinaryStopConfirmed)
           || (stop !== undefined && !ordinaryStopConfirmed)) {
-        reportFault("Map did not provide a matching Ordinary Stop receipt.", true);
+        reportFault("Map did not provide a matching Full Stop receipt.", true);
         return;
       }
       if (execution !== undefined) {

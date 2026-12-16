@@ -568,11 +568,11 @@ describe("JobsSection", () => {
       reply = mockResponse({ body: { ...confirmed, ordinary_execution: { ...execution, binding: "b".repeat(64) } } });
       online.mockReturnValue(true);
       act(() => window.dispatchEvent(new Event("online")));
-      expect(await screen.findByText(/different Ordinary execution receipt/)).toBeVisible();
+      expect(await screen.findByText(/different Full execution receipt/)).toBeVisible();
       expect(screen.queryByRole("link", { name: /Check original evidence/ })).toBeNull();
       reply = mockResponse({ body: { ...confirmed, stop: { ...confirmed.stop, run_id: "e".repeat(32) } } });
       await userEvent.click(screen.getByRole("button", { name: "Check execution status" }));
-      expect(await screen.findByText(/did not provide a matching Ordinary Stop receipt/)).toBeVisible();
+      expect(await screen.findByText(/did not provide a matching Full Stop receipt/)).toBeVisible();
       expect(screen.queryByText(/Runner confirmed termination/)).toBeNull();
       expect(screen.queryByRole("link", { name: /Check original evidence/ })).toBeNull();
 
