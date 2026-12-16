@@ -383,7 +383,9 @@ function EngagementJobs({ engagementId, defaultTool, prefillEpoch, hideHeader }:
       return;
     }
     const ui = mapToUI(created);
-    setJobs((p) => [ui, ...p.filter(job => job.id !== ui.id)]);
+    // A stream refresh can arrive before this acknowledgement and already
+    // contain a newer state, including a final outcome for the same job.
+    setJobs(previous => previous.some(job => job.id === ui.id) ? previous : [ui, ...previous]);
     setActiveId(ui.id);
     flash(
       contractRequired
@@ -407,6 +409,16 @@ function EngagementJobs({ engagementId, defaultTool, prefillEpoch, hideHeader }:
     });
     if (!res.ok) {
       setIssue(await queueIssue(res, stages.map(stage => stage.tool_type)));
+      return;
+    }
+    const receipt = await res.json();
+    const rows: ScanJob[] = Array.isArray(receipt?.jobs) ? receipt.jobs : [];
+    if (rows.length !== stages.length || rows.some((job, index) =>
+      !job || typeof job.id !== "string" || !job.id || job.program_id !== engagementId ||
+      job.tool_type !== stages[index].tool_type || job.target_source !== stages[index].target_source ||
+      job.depends_on !== (index ? rows[index - 1].id : null)
+    ) || new Set(rows.map(job => job.id)).size !== rows.length) {
+      setIssue(unconfirmed);
       return;
     }
     await loadJobs();

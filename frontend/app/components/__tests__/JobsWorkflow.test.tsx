@@ -185,3 +185,58 @@ it.each([
   expect(screen.queryByRole("alert")).toBeNull();
   expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
 });
+
+it("keeps a newer job observation when a delayed queue response arrives", async () => {
+  let finish!: (response: Response) => void;
+  const reply = new Promise<Response>(resolve => { finish = resolve; });
+  let reported = false;
+  const fetch = jest.fn(async (path: string, init?: RequestInit) => {
+    if (init?.method === "POST") return reply;
+    if (path === jobs) return mockResponse({ body: { jobs: reported ? [{ ...job, status: "done" }] : [] } });
+    return mockResponse();
+  });
+  mount(fetch);
+  await screen.findByText("Job Board");
+  fireEvent.click(screen.getByRole("button", { name: "Queue Job" }));
+  reported = true;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh fixture" }));
+  expect(await screen.findByText("Done")).toBeVisible();
+  await act(async () => finish(mockResponse({ body: job })));
+  expect(screen.getByText("Done")).toBeVisible();
+  expect(screen.queryByText("Pending")).toBeNull();
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+});
+
+it("treats an incomplete pipeline acknowledgement as uncertain without repeating it", async () => {
+  jest.spyOn(window, "confirm").mockReturnValue(true);
+  const fetch = makeAuthFetch({
+    [jobs]: { body: { jobs: [] } },
+    ["POST " + root + "/pipelines"]: { body: { jobs: [job] } },
+  });
+  mount(fetch);
+  await screen.findByText("Job Board");
+  fireEvent.click(screen.getByRole("button", { name: "Select Host Enumeration" }));
+  fireEvent.click(screen.getByRole("button", { name: "Queue Pipeline" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Submission unconfirmed");
+  expect(screen.queryByText(/Pipeline queued/)).toBeNull();
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+});
+
+it.each([1, 2])("keeps a verified %i-stage queue acknowledgement distinct from a start", async count => {
+  jest.spyOn(window, "confirm").mockReturnValue(true);
+  const rows = [
+    { ...job, tool_type: "naabu", depends_on: null },
+    { ...job, tool_type: "httpx", id: "second", depends_on: "first" },
+  ].slice(0, count);
+  const fetch = makeAuthFetch({
+    [jobs]: { body: { jobs: [] } },
+    ["POST " + root + "/pipelines"]: { body: { jobs: rows } },
+  });
+  mount(fetch);
+  await screen.findByText("Job Board");
+  fireEvent.click(screen.getByRole("button", { name: "Select Host Enumeration" }));
+  if (count === 1) fireEvent.click(screen.getByRole("button", { name: "Exclude httpx" }));
+  fireEvent.click(screen.getByRole("button", { name: "Queue Pipeline" }));
+  expect(await screen.findByText("Pipeline queued. Waiting for a separate start.")).toBeVisible();
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+});
