@@ -1,6 +1,7 @@
 "use client";
 
 import LocalPasswordForm from "./LocalPasswordForm";
+import LocalDiagnostic from "./jobs/LocalDiagnostic";
 import PlatformStatusPanel from "./PlatformStatusPanel";
 import SourceCodeLink from "./SourceCodeLink";
 
@@ -45,6 +46,7 @@ export function engagementCommands(engagementId: string | null): string[] {
 export default function SettingsSection() {
   const { authFetch, navigate, setMessage, selectedEngagement, state } = useAppContext();
   const fullInstallation = process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full";
+  const diagnosticOwner = state?.session?.authMethod === "local" ? state.session.user?.githubId : undefined;
   const [keys,       setKeys]       = useState<ApiKey[] | "loading" | "unavailable">("loading");
   const keyRequest = useRef(0);
   const [checkedAt, setCheckedAt] = useState(0);
@@ -220,6 +222,9 @@ export default function SettingsSection() {
       <SectionHeader title="Settings" description="Manage personal API keys for external tools like Burp Suite." />
       {state.session?.authMethod === "local" && <LocalPasswordForm />}
       <PlatformStatusPanel />
+      {diagnosticOwner && selectedEngagement && <LocalDiagnostic
+        key={`${selectedEngagement.id}:${diagnosticOwner}`}
+        engagement={selectedEngagement.id} owner={diagnosticOwner} authFetch={authFetch} />}
       <p className="text-xs text-muted">VardrMap · AGPL-3.0 · <SourceCodeLink /></p>
 
       {newToken && (
