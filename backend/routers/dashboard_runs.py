@@ -8,7 +8,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, or_
+from sqlalchemy.orm import Session, aliased
 
 import dashboard_run_authority as authority
 import execution_control as control
@@ -88,10 +89,32 @@ def redeem_dashboard_run(response: Response, contact: ApiKey = Depends(_host_con
     if not authority.enabled():
         raise authority.unavailable()
     managed_authority.begin_write(db)
-    grant = db.query(DashboardRunAuthority).filter_by(
-        contact_id=contact.id, binding=contact.installation_binding, owner_id=contact.github_id,
-        redeemed_at=None,
-    ).filter(DashboardRunAuthority.start_expires_at > control.now()).order_by(
+    # Retire failed dependencies without requiring a separate legacy queue poll.
+    parent = aliased(ScanJob)
+    failed = db.query(ScanJob, DashboardRunAuthority).join(
+        DashboardRunAuthority, DashboardRunAuthority.job_id == ScanJob.id,
+    ).outerjoin(parent, and_(parent.id == ScanJob.depends_on,
+                             parent.program_id == ScanJob.program_id)).filter(
+        DashboardRunAuthority.contact_id == contact.id,
+        DashboardRunAuthority.queued.is_(True), ScanJob.status == "pending",
+        ScanJob.depends_on.isnot(None),
+        or_(parent.id.is_(None), parent.status == "failed"),
+    ).all()
+    for job, blocked in failed:
+        job.status = "failed"
+        job.completed_at = control.now()
+        job.error_message = "upstream pipeline stage failed or is unavailable"
+        blocked.start_expires_at = control.now()
+    grant = db.query(DashboardRunAuthority).join(
+        ScanJob, ScanJob.id == DashboardRunAuthority.job_id,
+    ).outerjoin(parent, and_(parent.id == ScanJob.depends_on,
+                             parent.program_id == ScanJob.program_id)).filter(
+        DashboardRunAuthority.contact_id == contact.id,
+        DashboardRunAuthority.binding == contact.installation_binding,
+        DashboardRunAuthority.owner_id == contact.github_id,
+        DashboardRunAuthority.redeemed_at.is_(None),
+        DashboardRunAuthority.start_expires_at > control.now(), ScanJob.status == "pending",
+             or_(ScanJob.depends_on.is_(None), parent.status == "done")).order_by(
         DashboardRunAuthority.requested_at, DashboardRunAuthority.job_id,
     ).first()
     if grant is None:
@@ -105,13 +128,20 @@ def redeem_dashboard_run(response: Response, contact: ApiKey = Depends(_host_con
         db.commit()
         return {"launch": None}
     try:
+        if grant.queued and grant.snapshot_hash == "0" * 64:
+            engagement = db.query(Engagement).filter_by(id=grant.engagement_id).one()
+            job = db.query(ScanJob).filter_by(id=grant.job_id).one()
+            grant.snapshot_hash = authority.snapshot(db, job, engagement, queued=True)[0]
         _, target = authority.validate_start(db, grant, lock=True)
     except HTTPException:
         # An invalid, unredeemed selection must not starve later valid jobs.
         # Retire it without issuing a token or opening a replay path.
-        db.query(DashboardRunAuthority).filter_by(job_id=grant.job_id, redeemed_at=None).update(
-            {DashboardRunAuthority.start_expires_at: control.now()}, synchronize_session=False,
-        )
+        grant.start_expires_at = control.now()
+        if grant.queued:
+            job = db.get(ScanJob, grant.job_id)
+            job.status = "failed"
+            job.completed_at = control.now()
+            job.error_message = "Pipeline stage could not start under the current scope or testing window"
         db.commit()
         return {"launch": None}
     token = authority.TOKEN_PREFIX + secrets.token_urlsafe(32)

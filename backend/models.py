@@ -615,6 +615,7 @@ class DashboardRunAuthority(Base):
     redeemed_at = Column(DateTime)
     token_hash = Column(String(64), unique=True)
     token_expires_at = Column(DateTime)
+    queued = Column(Boolean, nullable=False, default=False)
 
 
 class OrdinaryRecoveryAssociation(Base):

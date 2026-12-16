@@ -12,7 +12,7 @@ const STATUS: RunnerStatus = {
 function renderBridge(overrides: Partial<Parameters<typeof Bridge>[0]> = {}) {
   render(
     <Bridge
-      accent="#f59e0b" runnerOnline runnerStatus={STATUS} lastPoll={new Date().toISOString()}
+      accent="#f59e0b" runnerOnline dispatchAvailable={false} runnerStatus={STATUS} lastPoll={new Date().toISOString()}
       queueDepth={0} runningCount={0} busy={false} pulseKey={0} collapsed={false}
       onRefreshRunner={() => {}} onToggleCollapse={() => {}} onSetupRunner={() => {}}
       {...overrides}
@@ -30,6 +30,14 @@ describe("Bridge", () => {
   it("keeps the last reported version while the runner is offline, and in the collapsed strip", () => {
     renderBridge({ runnerOnline: false, collapsed: true });
     expect(screen.getByText("v0.48.0")).toBeInTheDocument();
+  });
+
+  it("shows the active Full contact without asking for Runner setup between runs", () => {
+    renderBridge({ runnerOnline: false, dispatchAvailable: true });
+    expect(screen.getByText("Full installation contact active")).toBeInTheDocument();
+    expect(screen.getByText("Runner starts when you click Run.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /set up runner/i })).not.toBeInTheDocument();
+    expect(screen.queryByText("offline")).not.toBeInTheDocument();
   });
 
   it("has no auto-run toggle", () => {

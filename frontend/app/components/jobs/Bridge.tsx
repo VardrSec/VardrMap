@@ -19,13 +19,14 @@ function RunnerRow({ runner }: { runner: RunnerInfo }) {
   );
 }
 
-function LinkWire({ online, accent, busy, pulseKey }: {
-  online: boolean; accent: string; busy: boolean; pulseKey: number;
+function LinkWire({ online, dispatchAvailable, accent, busy, pulseKey }: {
+  online: boolean; dispatchAvailable: boolean; accent: string; busy: boolean; pulseKey: number;
 }) {
+  const connected = online || dispatchAvailable;
   return (
     <div className="relative flex h-full min-h-[96px] flex-col items-center justify-center px-2">
       <div className="relative h-[2px] w-full overflow-hidden rounded-full" style={{ backgroundColor: "#242424" }}>
-        {online && (
+        {connected && (
           <div
             className="wire-flow-anim absolute inset-y-0 left-0 w-full"
             style={{
@@ -48,10 +49,10 @@ function LinkWire({ online, accent, busy, pulseKey }: {
         />
       )}
       <div className="absolute -bottom-1 flex items-center gap-1.5">
-        <span className="h-1 w-1 rounded-full" style={{ backgroundColor: online ? accent : "#3a3a3a" }} />
+        <span className="h-1 w-1 rounded-full" style={{ backgroundColor: connected ? accent : "#3a3a3a" }} />
         <span className="font-mono text-[9px] uppercase tracking-widest"
-          style={{ color: online ? accent : "var(--color-muted)" }}>
-          {online ? (busy ? "streaming" : "linked") : "offline"}
+          style={{ color: connected ? accent : "var(--color-muted)" }}>
+          {online ? (busy ? "streaming" : "linked") : dispatchAvailable ? "ready" : "offline"}
         </span>
       </div>
     </div>
@@ -96,11 +97,12 @@ function ToolChip({ name, ok, version }: { name: string; ok: boolean; version: s
   );
 }
 
-function BridgeStrip({ accent, runnerOnline, runnerVersion, queueDepth, runningCount, busy, onExpand }: {
-  accent: string; runnerOnline: boolean; runnerVersion: string | null; queueDepth: number;
+function BridgeStrip({ accent, runnerOnline, dispatchAvailable, runnerVersion, queueDepth, runningCount, busy, onExpand }: {
+  accent: string; runnerOnline: boolean; dispatchAvailable: boolean; runnerVersion: string | null; queueDepth: number;
   runningCount: number; busy: boolean; onExpand: () => void;
 }) {
-  const linkColor = runnerOnline ? (busy ? accent : "#a6e3a1") : "#52525b";
+  const connected = runnerOnline || dispatchAvailable;
+  const linkColor = connected ? (busy ? accent : "#a6e3a1") : "#52525b";
   return (
     <button onClick={onExpand}
       className="group flex w-full items-center gap-3 rounded-2xl border border-[#2e2e2e] bg-[#1a1a1a] px-4 py-2.5 text-left transition hover:border-[#3a3a3a]">
@@ -111,17 +113,17 @@ function BridgeStrip({ accent, runnerOnline, runnerVersion, queueDepth, runningC
       </span>
       <span className="flex items-center gap-1">
         <span className="h-[2px] w-5 rounded-full" style={{ backgroundColor: linkColor, opacity: 0.6 }} />
-        <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: linkColor, boxShadow: runnerOnline ? `0 0 6px ${linkColor}` : "none" }} />
+        <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: linkColor, boxShadow: connected ? `0 0 6px ${linkColor}` : "none" }} />
         <span className="h-[2px] w-5 rounded-full" style={{ backgroundColor: linkColor, opacity: 0.6 }} />
       </span>
       <span className="flex items-center gap-1.5">
-        <span className="font-mono text-xs" style={{ color: runnerOnline ? "#a6e3a1" : "var(--color-muted)" }}>▣</span>
+        <span className="font-mono text-xs" style={{ color: connected ? "#a6e3a1" : "var(--color-muted)" }}>▣</span>
         <span className="hidden font-mono text-[11px] text-[#94a3b8] sm:inline">
           VardrRunner{runnerVersion && <span className="ml-1 text-[9px] text-muted">v{runnerVersion}</span>}
         </span>
       </span>
       <span className="font-mono text-[10px] uppercase tracking-widest" style={{ color: linkColor }}>
-        {runnerOnline ? (busy ? "streaming" : "linked") : "offline"}
+        {runnerOnline ? (busy ? "streaming" : "linked") : dispatchAvailable ? "ready" : "offline"}
       </span>
       <span className="ml-auto flex items-center gap-3">
         <span className="hidden font-mono text-[10px] text-muted md:inline">{queueDepth} queued · {runningCount} running</span>
@@ -139,6 +141,7 @@ function BridgeStrip({ accent, runnerOnline, runnerVersion, queueDepth, runningC
 export type BridgeProps = {
   accent: string;
   runnerOnline: boolean;
+  dispatchAvailable: boolean;
   runnerStatus: RunnerStatus | null;
   lastPoll: string;
   queueDepth: number;
@@ -152,13 +155,13 @@ export type BridgeProps = {
 };
 
 export default function Bridge({
-  accent, runnerOnline, runnerStatus, lastPoll, queueDepth, runningCount,
+  accent, runnerOnline, dispatchAvailable, runnerStatus, lastPoll, queueDepth, runningCount,
   busy, pulseKey, collapsed, onRefreshRunner, onToggleCollapse, onSetupRunner,
 }: BridgeProps) {
   if (collapsed) {
     return (
       <BridgeStrip
-        accent={accent} runnerOnline={runnerOnline} runnerVersion={runnerStatus?.version ?? null}
+        accent={accent} runnerOnline={runnerOnline} dispatchAvailable={dispatchAvailable} runnerVersion={runnerStatus?.version ?? null}
         queueDepth={queueDepth} runningCount={runningCount} busy={busy}
         onExpand={onToggleCollapse}
       />
@@ -169,7 +172,7 @@ export default function Bridge({
   const seenAgo = runnerStatus?.last_seen ? fmtAgo(runnerStatus.last_seen) : fmtAgo(lastPoll);
   const allRunners = runnerStatus?.runners ?? [];
   const multiRunner = allRunners.length > 1;
-  const runnerSub = multiRunner
+  const runnerSub = dispatchAvailable && !runnerOnline ? "starts on Run" : multiRunner
     ? `${allRunners.length} machines · ${allRunners.filter((r) => r.online).length} online`
     : runnerStatus?.hostname
       ? `${runnerStatus.hostname}${runnerStatus.os ? ` · ${runnerStatus.os}` : ""}`
@@ -213,7 +216,7 @@ export default function Bridge({
         </Node>
 
         {/* Link wire */}
-        <LinkWire online={runnerOnline} accent={accent} busy={busy} pulseKey={pulseKey} />
+        <LinkWire online={runnerOnline} dispatchAvailable={dispatchAvailable} accent={accent} busy={busy} pulseKey={pulseKey} />
 
         {/* Runner node */}
         <Node
@@ -221,8 +224,8 @@ export default function Bridge({
           version={runnerStatus?.version}
           sub={runnerSub}
           glyph="▣"
-          glyphColor={runnerOnline ? "#a6e3a1" : "#52525b"}
-          active={runnerOnline}
+          glyphColor={runnerOnline || dispatchAvailable ? "#a6e3a1" : "#52525b"}
+          active={runnerOnline || dispatchAvailable}
         >
           {runnerOnline ? (
             <div className="mt-3 space-y-2">
@@ -246,6 +249,11 @@ export default function Bridge({
                   ))}
                 </div>
               )}
+            </div>
+          ) : dispatchAvailable ? (
+            <div className="mt-3 rounded-lg border border-[#2e2e2e] bg-[#1a1a1a] px-3 py-3 text-center">
+              <p className="font-mono text-[11px] text-muted">Full installation contact active</p>
+              <p className="mt-1 text-[10px] text-muted">Runner starts when you click Run.</p>
             </div>
           ) : (
             <div className="mt-3 space-y-2">

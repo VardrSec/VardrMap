@@ -20,7 +20,7 @@ from target_budget import case_requests
 
 PROFILE = "dashboard-tools/2"
 START_SECONDS = 120
-AUTO_START_SECONDS = 1800  # allow restart while the original local session is still valid
+AUTO_START_SECONDS = 24 * 60 * 60  # bounded queue-time authorization; background work outlives a browser session
 # Only tools with a selected-job handler and a deterministic target are eligible.
 TOOLS = frozenset({"httpx", "nuclei", "nmap", "subfinder", "dnsx", "naabu", "katana", "gau", "ffuf", "dalfox", "vardrgate_api_test"})
 HOST_TOOLS = frozenset({"dnsx", "naabu", "nmap"})
@@ -104,40 +104,54 @@ def selected_targets(raw, job, candidate):
     return targets
 
 
-def recon_targets(db, job, candidate):
+def recon_targets(db, job, candidate, *, before=None):
     """Resolve exactly the rows and order returned by the Runner recon endpoint."""
     config = job.config or {}
     limit = config.get("limit", 100)
     if type(limit) is not int or not 1 <= limit <= 500:
         raise HTTPException(409, "Dashboard recon selection exceeds the 500 target limit")
     rows = db.query(ReconItem).filter_by(program_id=job.program_id)
+    if before is not None:
+        # A running job may import new recon rows. They must not silently
+        # enlarge (or reorder) the target selection that was handed to Runner.
+        rows = rows.filter(ReconItem.created_at <= before)
     if config.get("status_code") is not None:
         rows = rows.filter(ReconItem.status_code == config["status_code"])
     rows = rows.order_by(ReconItem.status_code.is_(None), ReconItem.id).limit(limit).all()
-    return selected_targets([row.url or row.host for row in rows if row.url or row.host], job, candidate)
+    # Discovery may contain excluded hosts. Do not send them to an active
+    # downstream stage, while retaining the remaining in-scope results.
+    return selected_targets([value for row in rows if (value := row.url or row.host)
+                             and policy.evaluate_scope(candidate, value).allowed], job, candidate)
 
 
-def snapshot(db, job, engagement):
+def snapshot(db, job, engagement, *, queued=False, recon_before=None):
     """Bind the selected tool, its saved options, and its exact resolved target."""
     if (engagement.max_request_rate is not None or engagement.concurrency_limit is not None
             or engagement.target_limit is not None or engagement.duration_limit is not None
             or job.tool_type not in TOOLS or job.target_source not in {"scope", "recon"}
             or job.authorization_contract_required or job.managed_approval_id
-            or job.depends_on or job.owner_github_id != engagement.owner_github_id):
+            or (job.depends_on and not queued) or job.owner_github_id != engagement.owner_github_id):
         raise HTTPException(409, "Job is outside the dashboard execution profile")
     candidate = enforcement.build_input(engagement, job.tool_type, db)
-    if not policy.evaluate_engagement(candidate).allowed:
-        raise HTTPException(403, "Current engagement authorization required")
+    # The signed-in local owner authorizes this queued job. An optional legacy
+    # authorization record is not a second prerequisite for Full dashboard work.
+    # Stop-work, an inactive engagement and a configured testing window still
+    # constrain execution.
+    if candidate.stop_work or candidate.engagement_status != policy.ACTIVE_ENGAGEMENT_STATUS:
+        raise HTTPException(403, "Engagement is not active for dashboard execution")
     if policy.evaluate_window(candidate) is not None:
         raise HTTPException(403, "Current testing window required")
     rules = candidate.scope_rules
     case_spec = None
     if job.tool_type in {"subfinder", "gau"}:
-        if (not rules or len(rules) > 500 or any(r.excluded or r.kind != "domain"
-                                              or not r.value.startswith("*.")
-                                              or not DOMAIN.fullmatch(r.value[2:]) for r in rules)):
-            raise HTTPException(409, "Tool requires wildcard domains without exclusions")
-        seeds = list(dict.fromkeys(r.value[2:] for r in rules))
+        included = [r for r in rules if not r.excluded]
+        if (not included or len(rules) > 500 or any(r.kind != "domain" or not r.value.startswith("*.")
+               or not DOMAIN.fullmatch(r.value[2:]) for r in included)):
+            raise HTTPException(409, "Tool requires wildcard domains in scope")
+        seeds = list(dict.fromkeys(r.value[2:] for r in included
+                                   if policy.evaluate_scope(candidate, "probe." + r.value[2:]).allowed))
+        if not seeds:
+            raise HTTPException(409, "No wildcard domains remain in scope")
         target = seeds[0] if len(seeds) == 1 else seeds
     elif job.tool_type == "vardrgate_api_test":
         case = db.query(AuthorizationTestCase).filter_by(
@@ -156,9 +170,10 @@ def snapshot(db, job, engagement):
         target = urls[0]
     else:
         if job.target_source == "recon":
-            targets = recon_targets(db, job, candidate)
+            targets = recon_targets(db, job, candidate, before=recon_before)
         else:
-            raw = [r.value for r in rules if not r.excluded and not r.value.startswith(("*.", "*"))]
+            raw = [r.value for r in rules if not r.excluded and not r.value.startswith(("*.", "*"))
+                   and policy.evaluate_scope(candidate, r.value).allowed]
             targets = selected_targets(raw, job, candidate)
         target = targets if job.target_source == "recon" or len(targets) != 1 else targets[0]
     auth = candidate.authorization
@@ -186,7 +201,7 @@ def validate_start(db, grant, *, lock=False):
     contacts, sessions = active_contact(db, grant), active_session(db, grant)
     if lock:
         contacts, sessions = contacts.with_for_update(), sessions.with_for_update()
-    if contacts.first() is None or sessions.first() is None:
+    if contacts.first() is None or (not grant.queued and sessions.first() is None):
         raise unavailable()
     rows = db.query(Engagement).filter_by(id=grant.engagement_id, owner_github_id=grant.owner_id)
     if lock:
@@ -200,8 +215,11 @@ def validate_start(db, grant, *, lock=False):
         raise unavailable()
     if job.queued_by is not None and job.queued_by != grant.owner_id:
         raise unavailable()
+    if job.depends_on and (not grant.queued or db.query(ScanJob.id).filter_by(
+            id=job.depends_on, program_id=job.program_id, status="done").scalar() is None):
+        raise unavailable()
     try:
-        digest, target = snapshot(db, job, engagement)
+        digest, target = snapshot(db, job, engagement, queued=grant.queued, recon_before=grant.redeemed_at)
     except HTTPException:
         raise unavailable() from None
     if digest != grant.snapshot_hash:
@@ -257,9 +275,11 @@ def resolve(token, request, db):
 
 def still_current(db, grant, job):
     """Do not renew or declare success after authorization or scope changed."""
-    if grant is None or active_session(db, grant).first() is None or active_contact(db, grant).first() is None:
+    if (grant is None or (not grant.queued and active_session(db, grant).first() is None)
+            or active_contact(db, grant).first() is None):
         return False
     try:
-        return snapshot(db, job, job.engagement)[0] == grant.snapshot_hash
+        return snapshot(db, job, job.engagement, queued=grant.queued,
+                        recon_before=grant.redeemed_at)[0] == grant.snapshot_hash
     except HTTPException:
         return False

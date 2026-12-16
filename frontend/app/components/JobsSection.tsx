@@ -77,6 +77,7 @@ function mapToUI(job: ScanJob): ScanJobUI {
     requiresManagedAuthorization: job.authorization_contract_required === true,
     managedApproval: job.managed_approval,
     dashboardRunState: job.dashboard_run_state,
+    dependsOn: job.depends_on,
     runRequestedAt: job.run_requested_at,
     runRequestId: isRequestTimestamp(job.run_requested_at) ? job.run_request_id : undefined,
     status:    job.status as ScanJobUI["status"],
@@ -377,6 +378,7 @@ export default function JobsSection({
         method: "POST",
         body: JSON.stringify({
           stages,
+          ...(autoDispatch ? { auto_run: true } : {}),
         }),
       });
       if (!res.ok) {
@@ -390,8 +392,8 @@ export default function JobsSection({
       await loadJobs();
       const chain = stages.map((s) => s.tool_type).join(" → ");
       flash(
-        stages.length === 1
-          ? `Queued ${chain}.`
+        autoDispatch ? `Pipeline queued for automatic execution: ${chain}.`
+          : stages.length === 1 ? `Queued ${chain}.`
           : `Pipeline queued: ${chain} — each stage runs after its upstream stage completes.`,
       );
     } catch { flash("Failed to queue pipeline."); }
@@ -596,7 +598,7 @@ export default function JobsSection({
   const sorted       = [...jobs].sort((a, b) => new Date(b.queuedAt).getTime() - new Date(a.queuedAt).getTime());
   const activeJob    = jobs.find((j) => j.id === activeId) ?? null;
   const pendingJobs = jobs.filter((j) => j.status === "pending");
-  const legacyPendingCount = pendingJobs.filter((j) => !j.requiresManagedAuthorization).length;
+  const legacyPendingCount = pendingJobs.filter((j) => !j.requiresManagedAuthorization && !j.dashboardRunState).length;
   const runningCount = jobs.filter((j) => j.status === "running").length;
   const busy         = runningCount > 0;
 
@@ -621,6 +623,7 @@ export default function JobsSection({
       <Bridge
         accent={ACCENT}
         runnerOnline={runnerOnline}
+        dispatchAvailable={autoDispatch}
         runnerStatus={currentRunnerStatus}
         lastPoll={lastPoll}
         queueDepth={pendingJobs.length}

@@ -568,11 +568,11 @@ describe("JobsSection", () => {
       reply = mockResponse({ body: { ...confirmed, ordinary_execution: { ...execution, binding: "b".repeat(64) } } });
       online.mockReturnValue(true);
       act(() => window.dispatchEvent(new Event("online")));
-      expect(await screen.findByText(/different Ordinary execution receipt/)).toBeVisible();
+      expect(await screen.findByText(/different Full execution receipt/)).toBeVisible();
       expect(screen.queryByRole("link", { name: /Check original evidence/ })).toBeNull();
       reply = mockResponse({ body: { ...confirmed, stop: { ...confirmed.stop, run_id: "e".repeat(32) } } });
       await userEvent.click(screen.getByRole("button", { name: "Check execution status" }));
-      expect(await screen.findByText(/did not provide a matching Ordinary Stop receipt/)).toBeVisible();
+      expect(await screen.findByText(/did not provide a matching Full Stop receipt/)).toBeVisible();
       expect(screen.queryByText(/Runner confirmed termination/)).toBeNull();
       expect(screen.queryByRole("link", { name: /Check original evidence/ })).toBeNull();
 
@@ -1151,6 +1151,31 @@ describe("JobsSection", () => {
       `/engagements/${PROGRAM_ID}/pipelines`,
       expect.objectContaining({ method: "POST" }),
     );
+  });
+
+  it("starts a Full pipeline with one Run click and no confirmation dialog", async () => {
+    const confirmSpy = jest.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      const { authFetch } = renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, {
+        routes: {
+          ...BASE_ROUTES,
+          [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [], auto_dispatch_available: true } },
+          [`POST /engagements/${PROGRAM_ID}/pipelines`]: { body: { jobs: [] } },
+        },
+      });
+      await screen.findByText("Run a Job or Pipeline");
+      await userEvent.click(screen.getByRole("button", { name: "Select Attack Surface" }));
+      await userEvent.click(screen.getByRole("button", { name: /^Run$/ }));
+
+      await waitFor(() => expect(authFetch).toHaveBeenCalledWith(
+        `/engagements/${PROGRAM_ID}/pipelines`, expect.objectContaining({ method: "POST" }),
+      ));
+      expect(confirmSpy).not.toHaveBeenCalled();
+      const call = authFetch.mock.calls.find((c: unknown[]) => c[0] === `/engagements/${PROGRAM_ID}/pipelines`);
+      expect(JSON.parse((call![1] as { body: string }).body)).toMatchObject({ auto_run: true });
+    } finally {
+      confirmSpy.mockRestore();
+    }
   });
 
   it("queues the Attack Surface chain via POST /pipelines once confirmed", async () => {
