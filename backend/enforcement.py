@@ -102,6 +102,10 @@ def check(
         for target in targets:
             decision = policy.evaluate_scope(candidate, target)
             if not decision.allowed:
+                if decision.reason == policy.TARGET_OUT_OF_SCOPE:
+                    _, host = policy.normalize_target(target)
+                    decision = policy.PolicyDecision(False, decision.reason,
+                                                     f"No in-scope rule matches target '{host}'.")
                 _deny(decision)
 
     return None if advisory.allowed else advisory

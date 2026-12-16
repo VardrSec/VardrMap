@@ -177,6 +177,7 @@ def test_recon_sourced_job_is_denied_when_a_recon_host_is_out_of_scope(
     )
     assert res.status_code == 403
     assert res.json()["detail"]["reason"] == "target_out_of_scope"
+    assert "leaked.example.net" in res.json()["detail"]["message"]
 
 
 def test_recon_sourced_job_is_clean_when_every_host_is_in_scope(
