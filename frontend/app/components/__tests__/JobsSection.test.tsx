@@ -1153,6 +1153,31 @@ describe("JobsSection", () => {
     );
   });
 
+  it("starts a Full pipeline with one Run click and no confirmation dialog", async () => {
+    const confirmSpy = jest.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      const { authFetch } = renderWithApp(<JobsSection engagementId={PROGRAM_ID} />, {
+        routes: {
+          ...BASE_ROUTES,
+          [`GET /engagements/${PROGRAM_ID}/jobs`]: { body: { jobs: [], auto_dispatch_available: true } },
+          [`POST /engagements/${PROGRAM_ID}/pipelines`]: { body: { jobs: [] } },
+        },
+      });
+      await screen.findByText("Run a Job or Pipeline");
+      await userEvent.click(screen.getByRole("button", { name: "Select Attack Surface" }));
+      await userEvent.click(screen.getByRole("button", { name: /^Run$/ }));
+
+      await waitFor(() => expect(authFetch).toHaveBeenCalledWith(
+        `/engagements/${PROGRAM_ID}/pipelines`, expect.objectContaining({ method: "POST" }),
+      ));
+      expect(confirmSpy).not.toHaveBeenCalled();
+      const call = authFetch.mock.calls.find((c: unknown[]) => c[0] === `/engagements/${PROGRAM_ID}/pipelines`);
+      expect(JSON.parse((call![1] as { body: string }).body)).toMatchObject({ auto_run: true });
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
   it("queues the Attack Surface chain via POST /pipelines once confirmed", async () => {
     const confirmSpy = jest.spyOn(window, "confirm").mockReturnValue(true);
     try {

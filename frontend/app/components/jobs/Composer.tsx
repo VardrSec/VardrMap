@@ -217,7 +217,7 @@ export default function Composer({ accent, autoDispatch, onQueue, onPipeline, on
       const stages = stagesToQueue();
       const list = stages.map((s) => `  ${s.tool_type} (${s.target_source})`).join("\n");
       const tail = stages.length > 1 ? ", each waiting on the one before it" : "";
-      if (!confirm(`Queue ${pipeline.label}?\n\n${list}\n\n${stages.length} job${stages.length === 1 ? "" : "s"} will be queued${tail}.`)) return;
+      if (!autoDispatch && !confirm(`Queue ${pipeline.label}?\n\n${list}\n\n${stages.length} job${stages.length === 1 ? "" : "s"} will be queued${tail}.`)) return;
       onPipeline(stages);
       return;
     }
@@ -267,7 +267,7 @@ export default function Composer({ accent, autoDispatch, onQueue, onPipeline, on
   return (
     <div className="rounded-2xl border border-[#2e2e2e] bg-[#1a1a1a] p-5">
       <div className="mb-4 flex items-center justify-between">
-        <h3 className="text-[10px] font-semibold uppercase tracking-widest text-muted">Queue a Job</h3>
+        <h3 className="text-[10px] font-semibold uppercase tracking-widest text-muted">{autoDispatch ? "Run a Job or Pipeline" : "Queue a Job"}</h3>
         <span className="font-mono text-[10px] text-muted">{programName}</span>
       </div>
 
@@ -578,12 +578,14 @@ export default function Composer({ accent, autoDispatch, onQueue, onPipeline, on
             title={caseMissing ? "Select an authorization test case first" : controlsInvalid ? "Fix the request controls first" : undefined}
             className="flex-1 rounded-md px-4 py-2.5 text-sm font-semibold text-[#161616] transition active:scale-[0.98] disabled:opacity-50"
             style={{ backgroundColor: accent }}>
-            {pipeline ? "Queue Pipeline" : "Queue Job"}
+            {autoDispatch && (pipeline || !requireManagedAuthorization) ? "Run" : pipeline ? "Queue Pipeline" : "Queue Job"}
           </button>
         </div>
 
         <p className="text-center text-[10px] text-muted">
-          {autoDispatch ? "This selection starts automatically on this installation." : <>
+          {autoDispatch && !pipeline && requireManagedAuthorization
+            ? "Managed authorization is required before this job can run."
+            : autoDispatch ? "Run authorizes this selection on this installation. Later pipeline stages start when eligible." : <>
             Queued jobs run when you run <span className="font-mono">vardrrunner jobs run</span> on your runner machine.
           </>}
         </p>
