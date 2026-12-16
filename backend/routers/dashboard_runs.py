@@ -96,7 +96,7 @@ def redeem_dashboard_run(response: Response, contact: ApiKey = Depends(_host_con
     ).outerjoin(parent, and_(parent.id == ScanJob.depends_on,
                              parent.program_id == ScanJob.program_id)).filter(
         DashboardRunAuthority.contact_id == contact.id,
-        DashboardRunAuthority.pipeline.is_(True), ScanJob.status == "pending",
+        DashboardRunAuthority.queued.is_(True), ScanJob.status == "pending",
         ScanJob.depends_on.isnot(None),
         or_(parent.id.is_(None), parent.status == "failed"),
     ).all()
@@ -128,16 +128,16 @@ def redeem_dashboard_run(response: Response, contact: ApiKey = Depends(_host_con
         db.commit()
         return {"launch": None}
     try:
-        if grant.pipeline and grant.snapshot_hash == "0" * 64:
+        if grant.queued and grant.snapshot_hash == "0" * 64:
             engagement = db.query(Engagement).filter_by(id=grant.engagement_id).one()
             job = db.query(ScanJob).filter_by(id=grant.job_id).one()
-            grant.snapshot_hash = authority.snapshot(db, job, engagement, pipeline=True)[0]
+            grant.snapshot_hash = authority.snapshot(db, job, engagement, queued=True)[0]
         _, target = authority.validate_start(db, grant, lock=True)
     except HTTPException:
         # An invalid, unredeemed selection must not starve later valid jobs.
         # Retire it without issuing a token or opening a replay path.
         grant.start_expires_at = control.now()
-        if grant.pipeline:
+        if grant.queued:
             job = db.get(ScanJob, grant.job_id)
             job.status = "failed"
             job.completed_at = control.now()

@@ -20,8 +20,7 @@ from target_budget import case_requests
 
 PROFILE = "dashboard-tools/2"
 START_SECONDS = 120
-AUTO_START_SECONDS = 1800  # allow restart while the original local session is still valid
-PIPELINE_SECONDS = 24 * 60 * 60  # bounded queue-time authorization for later dependent stages
+AUTO_START_SECONDS = 24 * 60 * 60  # bounded queue-time authorization; background work outlives a browser session
 # Only tools with a selected-job handler and a deterministic target are eligible.
 TOOLS = frozenset({"httpx", "nuclei", "nmap", "subfinder", "dnsx", "naabu", "katana", "gau", "ffuf", "dalfox", "vardrgate_api_test"})
 HOST_TOOLS = frozenset({"dnsx", "naabu", "nmap"})
@@ -121,13 +120,13 @@ def recon_targets(db, job, candidate):
                              and policy.evaluate_scope(candidate, value).allowed], job, candidate)
 
 
-def snapshot(db, job, engagement, *, pipeline=False):
+def snapshot(db, job, engagement, *, queued=False):
     """Bind the selected tool, its saved options, and its exact resolved target."""
     if (engagement.max_request_rate is not None or engagement.concurrency_limit is not None
             or engagement.target_limit is not None or engagement.duration_limit is not None
             or job.tool_type not in TOOLS or job.target_source not in {"scope", "recon"}
             or job.authorization_contract_required or job.managed_approval_id
-            or (job.depends_on and not pipeline) or job.owner_github_id != engagement.owner_github_id):
+            or (job.depends_on and not queued) or job.owner_github_id != engagement.owner_github_id):
         raise HTTPException(409, "Job is outside the dashboard execution profile")
     candidate = enforcement.build_input(engagement, job.tool_type, db)
     # The signed-in local owner authorizes this queued job. An optional legacy
@@ -198,7 +197,7 @@ def validate_start(db, grant, *, lock=False):
     contacts, sessions = active_contact(db, grant), active_session(db, grant)
     if lock:
         contacts, sessions = contacts.with_for_update(), sessions.with_for_update()
-    if contacts.first() is None or (not grant.pipeline and sessions.first() is None):
+    if contacts.first() is None or (not grant.queued and sessions.first() is None):
         raise unavailable()
     rows = db.query(Engagement).filter_by(id=grant.engagement_id, owner_github_id=grant.owner_id)
     if lock:
@@ -212,11 +211,11 @@ def validate_start(db, grant, *, lock=False):
         raise unavailable()
     if job.queued_by is not None and job.queued_by != grant.owner_id:
         raise unavailable()
-    if job.depends_on and (not grant.pipeline or db.query(ScanJob.id).filter_by(
+    if job.depends_on and (not grant.queued or db.query(ScanJob.id).filter_by(
             id=job.depends_on, program_id=job.program_id, status="done").scalar() is None):
         raise unavailable()
     try:
-        digest, target = snapshot(db, job, engagement, pipeline=grant.pipeline)
+        digest, target = snapshot(db, job, engagement, queued=grant.queued)
     except HTTPException:
         raise unavailable() from None
     if digest != grant.snapshot_hash:
@@ -272,10 +271,10 @@ def resolve(token, request, db):
 
 def still_current(db, grant, job):
     """Do not renew or declare success after authorization or scope changed."""
-    if (grant is None or (not grant.pipeline and active_session(db, grant).first() is None)
+    if (grant is None or (not grant.queued and active_session(db, grant).first() is None)
             or active_contact(db, grant).first() is None):
         return False
     try:
-        return snapshot(db, job, job.engagement, pipeline=grant.pipeline)[0] == grant.snapshot_hash
+        return snapshot(db, job, job.engagement, queued=grant.queued)[0] == grant.snapshot_hash
     except HTTPException:
         return False

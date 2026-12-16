@@ -1547,7 +1547,7 @@ def test_cookie_csrf_preflight_allows_only_configured_origins(local_setup):
     assert "access-control-allow-origin" not in response.headers
 
 
-def test_single_queue_action_binds_operator_and_refuses_logout_or_scope_change(local_setup, monkeypatch):
+def test_single_queue_action_binds_operator_and_survives_logout_but_not_scope_change(local_setup, monkeypatch):
     from datetime import datetime, timedelta, timezone
     from models import DashboardRunAuthority, ScopeItem
 
@@ -1585,7 +1585,7 @@ def test_single_queue_action_binds_operator_and_refuses_logout_or_scope_change(l
     path = f"{endpoint}/{job_id}/ordinary-launch/{binding}"
     assert client.get(path, headers=delegated, params={"requested_at": launch["requested_at"]}).is_success
     assert client.post("/auth/local/logout", headers=csrf).is_success
-    assert client.get(path, headers=delegated, params={"requested_at": launch["requested_at"]}).status_code == 404
+    assert client.get(path, headers=delegated, params={"requested_at": launch["requested_at"]}).is_success
     assert login(client).is_success
     csrf = csrf_headers(client)
     with sessions() as db:
@@ -1631,9 +1631,9 @@ def test_signed_in_pipeline_runs_stages_without_another_operator_action(local_se
     first, second, third = (item["id"] for item in result.json()["jobs"])
     host = {"Authorization": "Bearer " + contact_token, "X-Contact-Identity": f"{contact_id}:{binding}"}
     with sessions() as db:
-        assert db.get(DashboardRunAuthority, first).pipeline
-        assert db.get(DashboardRunAuthority, second).pipeline
-        assert db.get(DashboardRunAuthority, third).pipeline
+        assert db.get(DashboardRunAuthority, first).queued
+        assert db.get(DashboardRunAuthority, second).queued
+        assert db.get(DashboardRunAuthority, third).queued
     initial = client.post("/installation/dashboard-run/next", headers=host)
     assert initial.is_success, initial.text
     assert initial.json()["launch"]["job_id"] == first

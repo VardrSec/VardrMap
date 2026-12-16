@@ -10,13 +10,13 @@ depends_on = None
 
 def upgrade():
     op.add_column("dashboard_run_authorities", sa.Column(
-        "pipeline", sa.Boolean(), nullable=False, server_default=sa.false(),
+        "queued", sa.Boolean(), nullable=False, server_default=sa.false(),
     ))
 
 
 def downgrade():
     if op.get_bind().execute(sa.text(
-        "SELECT 1 FROM dashboard_run_authorities WHERE pipeline = true LIMIT 1"
+        "SELECT 1 FROM dashboard_run_authorities WHERE queued = true LIMIT 1"
     )).first():
         raise RuntimeError("Retain authorized pipeline records.")
-    op.drop_column("dashboard_run_authorities", "pipeline")
+    op.drop_column("dashboard_run_authorities", "queued")

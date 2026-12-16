@@ -452,17 +452,21 @@ def notify_enqueued_job(job: ScanJob) -> None:
     _sse.notify(job.program_id, {"type": "job_update", "job_id": job.id, "status": job.status})
 
 
+def _auto_dispatch_contacts(db, owner):
+    """An installed worker can be busy or briefly offline while Map queues work."""
+    return db.query(ApiKey).filter(
+        ApiKey.github_id == owner, ApiKey.scope == "contact",
+        ApiKey.revoked_at.is_(None), ApiKey.contact_operation.is_(None),
+        ApiKey.installation_binding.isnot(None),
+    ).all()
+
+
 def _auto_dispatch_contact(db, current_user, engagement):
     """Select the one active installation for this signed-in local owner."""
     if (not dashboard_authority.auto_enabled() or current_user.get("auth_method") != "local"
             or engagement.owner_github_id != current_user["github_id"]):
         raise dashboard_authority.unavailable()
-    contacts = db.query(ApiKey).filter(
-        ApiKey.github_id == current_user["github_id"], ApiKey.scope == "contact",
-        ApiKey.revoked_at.is_(None), ApiKey.contact_operation.is_(None),
-        ApiKey.installation_binding.isnot(None),
-        ApiKey.contact_dashboard_dispatch_expires > control.now(),
-    ).all()
+    contacts = _auto_dispatch_contacts(db, current_user["github_id"])
     if len(contacts) != 1 or not re.fullmatch(r"[0-9a-f]{64}", contacts[0].installation_binding):
         raise HTTPException(409, "Exactly one active Full installation is required")
     return contacts[0]
@@ -533,7 +537,7 @@ def create_job(
         grant = DashboardRunAuthority(
             job_id=job.id, engagement_id=program_id, owner_id=current_user["github_id"],
             contact_id=contact.id, binding=contact.installation_binding,
-            session_hash=dashboard_authority.session_digest(request), snapshot_hash=snapshot_hash,
+            session_hash=dashboard_authority.session_digest(request), snapshot_hash=snapshot_hash, queued=True,
             requested_at=now, start_expires_at=now + dashboard_authority.timedelta(seconds=dashboard_authority.AUTO_START_SECONDS),
         )
         if dashboard_authority.active_session(db, grant).first() is None:
@@ -652,14 +656,14 @@ def create_pipeline(
         for index, job in enumerate(created):
             if job.tool_type not in dashboard_authority.TOOLS:
                 raise HTTPException(409, "Pipeline stage is outside the automatic execution profile")
-            snapshot_hash = (dashboard_authority.snapshot(db, job, engagement, pipeline=True)[0]
+            snapshot_hash = (dashboard_authority.snapshot(db, job, engagement, queued=True)[0]
                              if index == 0 else "0" * 64)
             grant = DashboardRunAuthority(
                 job_id=job.id, engagement_id=program_id, owner_id=current_user["github_id"],
                 contact_id=contact.id, binding=contact.installation_binding,
-                session_hash=session, snapshot_hash=snapshot_hash, pipeline=True,
+                session_hash=session, snapshot_hash=snapshot_hash, queued=True,
                 requested_at=now, start_expires_at=now + dashboard_authority.timedelta(
-                    seconds=dashboard_authority.PIPELINE_SECONDS if index else dashboard_authority.AUTO_START_SECONDS),
+                    seconds=dashboard_authority.AUTO_START_SECONDS),
             )
             if dashboard_authority.active_session(db, grant).first() is None:
                 raise dashboard_authority.unavailable()
@@ -947,11 +951,12 @@ def list_jobs(
                 item["local_review_installations"] = bindings
                 if not enabled:
                     item["managed_review_disabled"] = True
-    auto_installations = (_desktop_context_installations(db, owner, ApiKey.contact_dashboard_dispatch_expires)
+    auto_installations = (_auto_dispatch_contacts(db, owner)
                           if dashboard_authority.auto_enabled() and current_user.get("auth_method") == "local"
                           and engagement.owner_github_id == owner else [])
     return {"jobs": serialized, "total": total, "limit": limit, "offset": offset,
-            "auto_dispatch_available": len(auto_installations) == 1}
+            "auto_dispatch_available": len(auto_installations) == 1 and bool(re.fullmatch(
+                r"[0-9a-f]{64}", auto_installations[0].installation_binding))}
 
 
 _LOCAL_CONTEXT_UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
@@ -1142,7 +1147,7 @@ def get_pending_jobs(
             ScanJob.program_id.in_(accessible_engagement_ids(current_user["github_id"], db)),
             ScanJob.status == "pending",
             ~ScanJob.id.in_(db.query(DashboardRunAuthority.job_id).filter(
-                DashboardRunAuthority.pipeline.is_(True))),
+                DashboardRunAuthority.queued.is_(True))),
         )
         .order_by(ScanJob.created_at.asc())
         .all()
@@ -1381,7 +1386,7 @@ def _claim_job(job_id, request, body, current_user, db, response, *, authorize, 
         dashboard_authority.validate_start(db, db.get(DashboardRunAuthority, job_id), lock=True)
     elif pending is not None:
         grant = db.get(DashboardRunAuthority, job_id)
-        if grant is not None and grant.pipeline:
+        if grant is not None and grant.queued:
             raise HTTPException(409, "Pipeline job is reserved for its installation dispatcher")
     if exact_filters and (pending is None or not (_ordinary_reviewable(pending)
                           or current_user.get("dashboard_job_id") == job_id)
