@@ -1616,6 +1616,7 @@ def test_signed_in_pipeline_runs_stages_without_another_operator_action(local_se
                          key_hash=hashlib.sha256(contact_token.encode()).hexdigest(),
                          contact_dashboard_dispatch_expires=datetime.now(timezone.utc) + timedelta(seconds=30))
         db.add_all([Engagement(id=engagement_id, name="Pipeline", owner_github_id=owner), contact,
+                    ScopeItem(program_id=engagement_id, value="example.test", kind="domain", scope_type="in"),
                     ScopeItem(program_id=engagement_id, value="*.example.test", kind="domain", scope_type="in"),
                     ScopeItem(program_id=engagement_id, value="blocked.example.test", kind="domain", scope_type="out")])
         db.commit()
@@ -1637,6 +1638,7 @@ def test_signed_in_pipeline_runs_stages_without_another_operator_action(local_se
     initial = client.post("/installation/dashboard-run/next", headers=host)
     assert initial.is_success, initial.text
     assert initial.json()["launch"]["job_id"] == first
+    assert initial.json()["launch"]["target"] == "example.test"
     assert client.post("/installation/dashboard-run/next", headers=host).json() == {"launch": None}
     assert client.post("/auth/local/logout", headers=csrf_headers(client)).is_success
     with sessions() as db:
