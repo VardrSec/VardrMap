@@ -54,14 +54,14 @@ it("defaults to pentest rather than inheriting the bug_bounty API default", asyn
   ));
   const body = postedBody(authFetch);
   expect(body.engagement_type).toBe("pentest");
+  expect(body.engagement_status).toBe("active");
   expect(body.name).toBe("Acme Q3");
 });
 
-it("sends the chosen type and status", async () => {
+it("sends the chosen type with active status", async () => {
   const { authFetch } = await setup();
   await userEvent.type(screen.getByLabelText("Engagement name"), "Op Nightfall");
   await userEvent.selectOptions(screen.getByLabelText("Engagement type"), "red_team");
-  await userEvent.selectOptions(screen.getByLabelText("Engagement status"), "active");
   await userEvent.click(screen.getByRole("button", { name: "Create Engagement" }));
 
   await waitFor(() => expect(authFetch).toHaveBeenCalledWith(
