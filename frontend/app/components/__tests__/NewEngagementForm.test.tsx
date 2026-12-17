@@ -40,6 +40,15 @@ function postedBody(authFetch: jest.Mock) {
   return JSON.parse((call![1] as { body: string }).body);
 }
 
+// The distribution image runs Jest with Full mode set. Legacy form tests
+// explicitly exercise the other mode; the Full test opts in below.
+const originalMode = process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION;
+beforeEach(() => { process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION = ""; });
+afterAll(() => {
+  if (originalMode === undefined) delete process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION;
+  else process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION = originalMode;
+});
+
 it("creates a Full engagement without client, time, or authorization prompts", async () => {
   const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
   try {

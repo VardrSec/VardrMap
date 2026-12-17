@@ -63,6 +63,15 @@ function routed(map: Record<string, unknown>, failing: string[] = []) {
 
 const AUTHORIZED = { id: "a-1", reference: "SOW-2026-014" };
 
+// The distribution image runs Jest with Full mode set. These legacy behavior
+// tests exercise the other mode, while the two Full tests opt in below.
+const originalMode = process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION;
+beforeEach(() => { process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION = ""; });
+afterAll(() => {
+  if (originalMode === undefined) delete process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION;
+  else process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION = originalMode;
+});
+
 it("shows Full execution state without client, time, or authorization setup gaps", () => {
   const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
   try {
