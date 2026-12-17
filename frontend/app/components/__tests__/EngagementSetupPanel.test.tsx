@@ -43,6 +43,15 @@ function setup(engagement: Engagement, handler: (path: string, init?: RequestIni
 const calls = (m: jest.Mock, method: string) =>
   m.mock.calls.filter(([, init]) => init?.method === method);
 
+// The distribution image runs Jest with Full mode set. Legacy setup tests
+// explicitly exercise the other mode; the Full test opts in below.
+const originalMode = process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION;
+beforeEach(() => { process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION = ""; });
+afterAll(() => {
+  if (originalMode === undefined) delete process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION;
+  else process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION = originalMode;
+});
+
 describe("EngagementSetupPanel", () => {
   it("omits client, window, and authorization inputs in Full", () => {
     const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
