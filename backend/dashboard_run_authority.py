@@ -145,10 +145,10 @@ def snapshot(db, job, engagement, *, queued=False, recon_before=None):
     case_spec = None
     if job.tool_type in {"subfinder", "gau"}:
         included = [r for r in rules if not r.excluded]
-        if (not included or len(rules) > 500 or any(r.kind != "domain" or not r.value.startswith("*.")
-               or not DOMAIN.fullmatch(r.value[2:]) for r in included)):
+        wildcards = [r for r in included if r.kind == "domain" and r.value.startswith("*.")]
+        if (not wildcards or len(rules) > 500 or any(not DOMAIN.fullmatch(r.value[2:]) for r in wildcards)):
             raise HTTPException(409, "Tool requires wildcard domains in scope")
-        seeds = list(dict.fromkeys(r.value[2:] for r in included
+        seeds = list(dict.fromkeys(r.value[2:] for r in wildcards
                                    if policy.evaluate_scope(candidate, "probe." + r.value[2:]).allowed))
         if not seeds:
             raise HTTPException(409, "No wildcard domains remain in scope")

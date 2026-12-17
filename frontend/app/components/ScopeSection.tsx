@@ -119,6 +119,10 @@ export default function ScopeSection({ engagement }: { engagement: Engagement })
 
       <div className="grid gap-5 xl:grid-cols-2">
         <Panel title="In-Scope Assets">
+          <p className="mb-3 text-xs text-muted">
+            Subfinder and Gau need an explicit wildcard domain, such as *.example.com.
+            Keep example.com as a separate entry to test the root site.
+          </p>
           <div className="grid gap-3">
             <Input label="Value" value={scopeIn.value} onChange={(v) => setScopeIn({ ...scopeIn, value: v })} />
             <Input label="Kind"  value={scopeIn.kind}  onChange={(v) => setScopeIn({ ...scopeIn, kind: v })} />
