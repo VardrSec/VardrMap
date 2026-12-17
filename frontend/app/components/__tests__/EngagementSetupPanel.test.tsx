@@ -44,6 +44,16 @@ const calls = (m: jest.Mock, method: string) =>
   m.mock.calls.filter(([, init]) => init?.method === method);
 
 describe("EngagementSetupPanel", () => {
+  it("omits client, window, and authorization inputs in Full", () => {
+    const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+    try {
+      const { authFetch } = setup(makeEngagement(), () => ok([]));
+      expect(screen.queryByText("Client & testing window")).not.toBeInTheDocument();
+      expect(screen.queryByText("Written authorization")).not.toBeInTheDocument();
+      expect(authFetch).not.toHaveBeenCalled();
+    } finally { env.restore(); }
+  });
+
   it("creates a client and links it to the engagement", async () => {
     const { authFetch, setMessage, onChanged } = setup(makeEngagement(), (path, init) => {
       if (path === "/clients" && init?.method === "POST") return ok({ id: "c1", name: "Acme" });

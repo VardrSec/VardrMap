@@ -63,6 +63,29 @@ function routed(map: Record<string, unknown>, failing: string[] = []) {
 
 const AUTHORIZED = { id: "a-1", reference: "SOW-2026-014" };
 
+it("shows Full execution state without client, time, or authorization setup gaps", () => {
+  const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+  try {
+    const authFetch = routed({});
+    renderPanel(makeEngagement({ engagement_status: "active", scope: { in: [{ id: "scope-1", value: "vardrlab.org", kind: "domain", notes: "" }], out: [] } }), authFetch);
+    expect(screen.getByText("Engagement Status")).toBeInTheDocument();
+    expect(screen.queryByText(/no client linked/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no active authorization/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/testing window/i)).not.toBeInTheDocument();
+    expect(authFetch).not.toHaveBeenCalled();
+  } finally { env.restore(); }
+});
+
+it("keeps stop-work and scope warnings visible in Full", () => {
+  const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+  try {
+    renderPanel(makeEngagement({ stop_work_at: "2026-12-16T00:00:00Z", stop_work_reason: "Owner pause" }), routed({}));
+    expect(screen.getByText(/stop-work engaged/i)).toBeInTheDocument();
+    expect(screen.getByText(/owner pause/i)).toBeInTheDocument();
+    expect(screen.getByText(/add an in-scope asset/i)).toBeInTheDocument();
+  } finally { env.restore(); }
+});
+
 // --------------------------------------------------------------------------- #
 // Switching engagements
 // --------------------------------------------------------------------------- #

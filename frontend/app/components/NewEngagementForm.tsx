@@ -39,6 +39,7 @@ type Props = { onCreated: (id: string) => void; onMessage: (text: string) => voi
 
 export default function NewEngagementForm({ onCreated, onMessage }: Props) {
   const { authFetch } = useAppContext();
+  const fullInstallation = process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full";
 
   const [name, setName] = useState("");
   const [platform, setPlatform] = useState("");
@@ -50,9 +51,9 @@ export default function NewEngagementForm({ onCreated, onMessage }: Props) {
   const [clients, setClients] = useState<Client[]>([]);
   const [loading, setLoading] = useState(false);
 
-  const wantsClient = NEEDS_CLIENT.includes(type);
-  const wantsAuthorization = NEEDS_AUTHORIZATION.includes(type);
-  const wantsWindow = NEEDS_WINDOW.includes(type);
+  const wantsClient = !fullInstallation && NEEDS_CLIENT.includes(type);
+  const wantsAuthorization = !fullInstallation && NEEDS_AUTHORIZATION.includes(type);
+  const wantsWindow = !fullInstallation && NEEDS_WINDOW.includes(type);
 
   const loadClients = useCallback(async () => {
     try {
@@ -63,7 +64,7 @@ export default function NewEngagementForm({ onCreated, onMessage }: Props) {
     } catch { /* the picker just offers no options */ }
   }, [authFetch]);
 
-  useEffect(() => { void loadClients(); }, [loadClients]);
+  useEffect(() => { if (!fullInstallation) void loadClients(); }, [fullInstallation, loadClients]);
 
   async function submit() {
     if (!name.trim()) return;
@@ -110,7 +111,9 @@ export default function NewEngagementForm({ onCreated, onMessage }: Props) {
         {TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
       </select>
       <p className="text-[9px] leading-tight text-muted">
-        {TYPES.find((t) => t.value === type)?.hint}
+        {fullInstallation
+          ? "The signed-in owner approves each Full dashboard run. Add scope before testing."
+          : TYPES.find((t) => t.value === type)?.hint}
       </p>
 
       {wantsClient && (

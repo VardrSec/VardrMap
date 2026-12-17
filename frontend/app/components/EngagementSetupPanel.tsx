@@ -52,6 +52,14 @@ export default function EngagementSetupPanel({ engagement, onChanged }: {
   /** Called after a record is saved so sibling panels can re-read it. */
   onChanged?: () => void;
 }) {
+  if (process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full") return null;
+  return <EngagementSetupFields engagement={engagement} onChanged={onChanged} />;
+}
+
+function EngagementSetupFields({ engagement, onChanged }: {
+  engagement: Engagement;
+  onChanged?: () => void;
+}) {
   const { authFetch, setMessage, refreshSelectedEngagement } = useAppContext();
   const [clients, setClients] = useState<Client[]>([]);
   const [clientId, setClientId] = useState(engagement.client_id || "");
