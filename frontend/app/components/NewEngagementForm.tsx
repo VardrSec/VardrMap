@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useAppContext } from "../context/AppContext";
-import type { Client, EngagementStatus, EngagementType } from "../types";
+import type { Client, EngagementType } from "../types";
 
 /**
  * Creating an engagement is where the platform's shape is decided, so the form
@@ -25,8 +25,6 @@ const TYPES: { value: EngagementType; label: string; hint: string }[] = [
   { value: "bug_bounty", label: "Bug Bounty", hint: "Public or private programme; the programme policy is the authority." },
 ];
 
-const STATUSES: EngagementStatus[] = ["planned", "active", "reporting", "closed"];
-
 /** Types performed for a named client organisation. */
 const NEEDS_CLIENT: EngagementType[] = ["pentest", "internal"];
 /** Types that must not run without a written permission-to-test record. */
@@ -46,7 +44,6 @@ export default function NewEngagementForm({ onCreated, onMessage }: Props) {
   const [platform, setPlatform] = useState("");
   const [programUrl, setProgramUrl] = useState("");
   const [type, setType] = useState<EngagementType>("pentest");
-  const [status, setStatus] = useState<EngagementStatus>("planned");
   const [clientId, setClientId] = useState("");
   const [startsAt, setStartsAt] = useState("");
   const [endsAt, setEndsAt] = useState("");
@@ -79,7 +76,7 @@ export default function NewEngagementForm({ onCreated, onMessage }: Props) {
         platform,
         program_url: programUrl,
         engagement_type: type,
-        engagement_status: status,
+        engagement_status: "active",
       };
       if (wantsClient && clientId) body.client_id = clientId;
       if (wantsWindow && startsAt) body.starts_at = startsAt;
@@ -115,11 +112,6 @@ export default function NewEngagementForm({ onCreated, onMessage }: Props) {
       <p className="text-[9px] leading-tight text-muted">
         {TYPES.find((t) => t.value === type)?.hint}
       </p>
-
-      <select className={inputCls} aria-label="Engagement status"
-        value={status} onChange={(e) => setStatus(e.target.value as EngagementStatus)}>
-        {STATUSES.map((s) => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}
-      </select>
 
       {wantsClient && (
         clients.length > 0 ? (

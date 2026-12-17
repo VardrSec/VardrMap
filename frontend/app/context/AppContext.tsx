@@ -220,6 +220,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [state.engagements, state.selectedEngagementId],
   );
 
+  const selectedId = selectedEngagement?.id;
+  const selectedStatus = selectedEngagement?.engagement_status;
+  const selectedRole = selectedEngagement?.my_role;
+  useEffect(() => {
+    if (!selectedId || selectedStatus !== "planned" || selectedRole !== "owner") return;
+    // Selecting an owner's planned engagement activates it through the normal
+    // update endpoint. Closed engagements and separate stop-work holds remain
+    // untouched by selection.
+    void (async () => {
+      try {
+        const res = await authFetch(`/engagements/${selectedId}`, {
+          method: "PATCH",
+          body: JSON.stringify({ engagement_status: "active" }),
+        });
+        if (!res.ok) throw new Error();
+        const updated = await res.json();
+        if (updated?.id !== selectedId || updated.engagement_status !== "active") throw new Error();
+        dispatch({ type: "ENGAGEMENT_UPDATED", engagement: normalizeEngagement(updated) });
+      } catch (error) {
+        if (error instanceof SessionExpiredError) return;
+        dispatch({ type: "SET_MESSAGE", message: "Could not activate the selected engagement." });
+      }
+    })();
+  }, [selectedId, selectedStatus, selectedRole, authFetch]);
+
   const value: AppContextValue = {
     state,
     selectedEngagement,
