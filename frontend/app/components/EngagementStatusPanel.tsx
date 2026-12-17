@@ -51,12 +51,45 @@ type AuthState =
   | { phase: "error" };
 
 export default function EngagementStatusPanel({ engagement }: { engagement: Engagement }) {
+  if (process.env.NEXT_PUBLIC_VARDRSEC_INSTALLATION === "full") {
+    return <FullEngagementStatusPanel engagement={engagement} />;
+  }
   // Remount the stateful body whenever either identity changes. This clears the
   // previous authorization/client synchronously, before the new panel paints,
   // without setting state during render. A client can be linked or unlinked
   // while the engagement id stays the same, so both values belong in the key.
   const stateKey = `${engagement.id}\u0000${engagement.client_id || ""}`;
   return <EngagementStatusPanelState key={stateKey} engagement={engagement} />;
+}
+
+function FullEngagementStatusPanel({ engagement }: { engagement: Engagement }) {
+  return (
+    <Panel title="Engagement Status">
+      {engagement.stop_work_at && (
+        <div className="mb-3 rounded-md border border-red-800 bg-red-950/40 px-3 py-2 text-xs text-red-300">
+          <span className="font-semibold">Stop-work engaged.</span>{" "}
+          Every execution for this engagement is refused until it is released.
+          {engagement.stop_work_reason ? ` Reason: ${engagement.stop_work_reason}` : ""}
+        </div>
+      )}
+      <div className="grid gap-x-8 md:grid-cols-2">
+        <div>
+          <Row label="Type"><StatusBadge status={engagement.engagement_type || "bug_bounty"} /></Row>
+          <Row label="Status"><StatusBadge status={engagement.engagement_status || "active"} /></Row>
+          <Row label="Your role"><StatusBadge status={engagement.my_role || "owner"} /></Row>
+        </div>
+        <div>
+          <Row label="Findings">{engagement.findings_count}</Row>
+          <Row label="Reports">{engagement.reports_count}</Row>
+        </div>
+      </div>
+      {(engagement.scope?.in?.length ?? 0) === 0 && (
+        <p className="mt-3 rounded-md border border-[#f59e0b]/30 bg-[#f59e0b]/5 px-3 py-2 text-xs text-[#f59e0b]">
+          Add an in-scope asset before running dashboard jobs.
+        </p>
+      )}
+    </Panel>
+  );
 }
 
 function EngagementStatusPanelState({ engagement }: { engagement: Engagement }) {

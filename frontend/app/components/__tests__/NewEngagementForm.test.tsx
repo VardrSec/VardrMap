@@ -40,6 +40,32 @@ function postedBody(authFetch: jest.Mock) {
   return JSON.parse((call![1] as { body: string }).body);
 }
 
+it("creates a Full engagement without client, time, or authorization prompts", async () => {
+  const env = jest.replaceProperty(process, "env", { ...process.env, NEXT_PUBLIC_VARDRSEC_INSTALLATION: "full" });
+  try {
+    const onCreated = jest.fn();
+    const onMessage = jest.fn();
+    const { authFetch } = renderWithApp(
+      <NewEngagementForm onCreated={onCreated} onMessage={onMessage} />,
+      { routes: ROUTES },
+    );
+    expect(screen.queryByLabelText("Client")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Start date")).not.toBeInTheDocument();
+    expect(screen.queryByText(/requires a written authorization/i)).not.toBeInTheDocument();
+    expect(authFetch).not.toHaveBeenCalledWith("/clients");
+
+    await userEvent.type(screen.getByLabelText("Engagement name"), "VardrLab");
+    await userEvent.click(screen.getByRole("button", { name: "Create Engagement" }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith("eng-1"));
+    const body = postedBody(authFetch);
+    expect(body.engagement_status).toBe("active");
+    expect(body).not.toHaveProperty("client_id");
+    expect(body).not.toHaveProperty("starts_at");
+    expect(body).not.toHaveProperty("ends_at");
+    expect(onMessage).toHaveBeenCalledWith("Engagement created.");
+  } finally { env.restore(); }
+});
+
 // --------------------------------------------------------------------------- #
 // Payload
 // --------------------------------------------------------------------------- #
