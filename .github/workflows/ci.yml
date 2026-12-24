@@ -133,6 +133,16 @@ jobs:
         run: python -m pytest postgres_tests -v
       # Exact companion revisions for authorization and managed-runtime tests, independently of
       # production distribution pins. A pin change remains a separate verified PR.
+      - name: Require authorized access to private companion repositories
+        if: github.event_name != 'pull_request' && github.event.repository.private
+        env:
+          COMPONENT_READ_TOKEN: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && secrets.VARDR_COMPONENTS_READ_TOKEN || '' }}
+        shell: bash
+        run: |
+          if [[ -z "$COMPONENT_READ_TOKEN" ]]; then
+            echo '::error::Private companion checkouts require VARDR_COMPONENTS_READ_TOKEN on the default branch.'
+            exit 1
+          fi
       - uses: actions/checkout@v7
         if: github.event_name != 'pull_request'
         with:
@@ -140,6 +150,7 @@ jobs:
           ref: 9bb4594bab55014214f9a19b22663098dc4cccad
           path: .integration/runner
           persist-credentials: false
+          token: ${{ github.event.repository.private && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && secrets.VARDR_COMPONENTS_READ_TOKEN || github.token }}
       - uses: actions/checkout@v7
         if: github.event_name != 'pull_request'
         with:
@@ -147,6 +158,7 @@ jobs:
           ref: d74bf9fc55c632d0e761bcea42e4fa263f52068c
           path: .integration/gate
           persist-credentials: false
+          token: ${{ github.event.repository.private && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && secrets.VARDR_COMPONENTS_READ_TOKEN || github.token }}
       - uses: actions/setup-go@v7
         if: github.event_name != 'pull_request'
         with:
